@@ -103,7 +103,7 @@ export const NAVIGATION: NavSection[] = [
     items: [
       { label: "Files", href: "/files", icon: FolderOpen, permission: "files.view", ready: false },
       { label: "Users", href: "/users", icon: UsersRound, permission: "users.manage", ready: false },
-      { label: "Settings", href: "/settings", icon: Settings, permission: "settings.manage", ready: false },
+      { label: "Settings", href: "/settings", icon: Settings, permission: "settings.manage", ready: true },
       { label: "Audit log", href: "/audit", icon: ScrollText, permission: "audit.view", ready: false },
       { label: "Accounts", href: "/accounts", icon: Banknote, permission: "reports.view", ready: false },
     ],

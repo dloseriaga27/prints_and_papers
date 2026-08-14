@@ -13,6 +13,17 @@ import "dotenv/config";
 
 import { PrismaPg } from "@prisma/adapter-pg";
 
+import {
+  ACCOUNTING_PERIOD,
+  CONFIGURATION_EFFECTIVE_FROM,
+  DOCUMENT_SEQUENCES,
+  FISCAL_YEAR_START_MONTH,
+  INVOICE_THRESHOLD,
+  NON_VAT_INVOICE_NOTICE,
+  PERCENTAGE_TAX_RATES,
+  REGISTRATION_TYPE,
+  SEED_PERIOD_YEAR,
+} from "../src/config/business-defaults";
 import { PrismaClient } from "../src/generated/prisma/client";
 import { hashPassword } from "../src/lib/auth/password";
 import {
@@ -22,6 +33,11 @@ import {
   ROLE_DESCRIPTIONS,
   ROLES,
 } from "../src/lib/permissions/permissions";
+import {
+  percentageTaxDeadline,
+  periodBounds,
+  periodLabel,
+} from "../src/lib/tax/periods";
 
 const connectionString = process.env["DATABASE_URL"];
 
@@ -135,12 +151,174 @@ async function seedAdminUser(): Promise<void> {
   }
 }
 
+/** UTC midnight from a `YYYY-MM-DD` string, matching `@db.Date`. */
+function isoDate(value: string): Date {
+  return new Date(`${value}T00:00:00.000Z`);
+}
+
+/**
+ * Business and tax configuration (Phase 3).
+ *
+ * The business *profile* is deliberately NOT seeded: the registered address is
+ * not known yet, it is required on every invoice, and a placeholder address
+ * could be printed on a real document. It is entered through Settings instead.
+ */
+async function seedTaxConfiguration(): Promise<void> {
+  const effectiveFrom = isoDate(CONFIGURATION_EFFECTIVE_FROM);
+
+  const configuration = await prisma.taxConfiguration.upsert({
+    where: { effectiveFrom },
+    update: {
+      registrationType: REGISTRATION_TYPE,
+      accountingPeriod: ACCOUNTING_PERIOD,
+      fiscalYearStartMonth: FISCAL_YEAR_START_MONTH,
+      invoiceNotice: NON_VAT_INVOICE_NOTICE,
+      invoiceThreshold: INVOICE_THRESHOLD,
+    },
+    create: {
+      registrationType: REGISTRATION_TYPE,
+      accountingPeriod: ACCOUNTING_PERIOD,
+      fiscalYearStartMonth: FISCAL_YEAR_START_MONTH,
+      invoiceNotice: NON_VAT_INVOICE_NOTICE,
+      invoiceThreshold: INVOICE_THRESHOLD,
+      effectiveFrom,
+      notes:
+        "Seeded from confirmed business answers. Taxpayer type, income tax regime, RDO code and invoice authorisation are still to be confirmed.",
+    },
+    select: { registrationType: true },
+  });
+
+  console.log(`  tax configuration: ${configuration.registrationType}`);
+
+  for (const rate of PERCENTAGE_TAX_RATES) {
+    await prisma.taxRate.upsert({
+      where: {
+        kind_effectiveFrom: {
+          kind: "PERCENTAGE_TAX",
+          effectiveFrom: isoDate(rate.from),
+        },
+      },
+      update: {
+        rate: rate.rate,
+        basis: "GROSS_SALES",
+        effectiveTo: rate.to === null ? null : isoDate(rate.to),
+        legalBasis: rate.legalBasis,
+      },
+      create: {
+        kind: "PERCENTAGE_TAX",
+        basis: "GROSS_SALES",
+        rate: rate.rate,
+        effectiveFrom: isoDate(rate.from),
+        effectiveTo: rate.to === null ? null : isoDate(rate.to),
+        legalBasis: rate.legalBasis,
+      },
+    });
+
+    console.log(
+      `  percentage tax rate: ${rate.rate}% from ${rate.from} to ${rate.to ?? "present"}`,
+    );
+  }
+}
+
+/**
+ * Quarterly and annual periods for the seeded year.
+ *
+ * Quarterly deadlines are the statutory 25th of the following month (BIR Form
+ * 2551Q). The annual deadline is left unset rather than guessed — it depends on
+ * which return is filed, which is not confirmed yet.
+ */
+async function seedTaxPeriods(): Promise<void> {
+  const quarters = [1, 2, 3, 4] as const;
+
+  for (const sequence of quarters) {
+    const bounds = periodBounds(
+      "QUARTERLY",
+      SEED_PERIOD_YEAR,
+      sequence,
+      FISCAL_YEAR_START_MONTH,
+    );
+
+    await prisma.taxPeriod.upsert({
+      where: {
+        kind_year_sequence: {
+          kind: "QUARTERLY",
+          year: SEED_PERIOD_YEAR,
+          sequence,
+        },
+      },
+      update: {
+        startDate: bounds.startDate,
+        endDate: bounds.endDate,
+        filingDeadline: percentageTaxDeadline(bounds.endDate),
+      },
+      create: {
+        kind: "QUARTERLY",
+        year: SEED_PERIOD_YEAR,
+        sequence,
+        startDate: bounds.startDate,
+        endDate: bounds.endDate,
+        filingDeadline: percentageTaxDeadline(bounds.endDate),
+      },
+    });
+  }
+
+  const annual = periodBounds(
+    "ANNUAL",
+    SEED_PERIOD_YEAR,
+    1,
+    FISCAL_YEAR_START_MONTH,
+  );
+
+  await prisma.taxPeriod.upsert({
+    where: {
+      kind_year_sequence: { kind: "ANNUAL", year: SEED_PERIOD_YEAR, sequence: 1 },
+    },
+    update: { startDate: annual.startDate, endDate: annual.endDate },
+    create: {
+      kind: "ANNUAL",
+      year: SEED_PERIOD_YEAR,
+      sequence: 1,
+      startDate: annual.startDate,
+      endDate: annual.endDate,
+    },
+  });
+
+  console.log(
+    `  tax periods: ${quarters.map((q) => periodLabel("QUARTERLY", SEED_PERIOD_YEAR, q)).join(", ")}, ${periodLabel("ANNUAL", SEED_PERIOD_YEAR, 1)}`,
+  );
+}
+
+/**
+ * Document number series.
+ *
+ * `nextNumber` is never touched on update. Re-seeding must not rewind a series
+ * and hand out an invoice number that has already been issued.
+ */
+async function seedDocumentSequences(): Promise<void> {
+  for (const sequence of DOCUMENT_SEQUENCES) {
+    await prisma.documentSequence.upsert({
+      where: { documentType: sequence.documentType },
+      update: { prefix: sequence.prefix, padding: sequence.padding },
+      create: {
+        documentType: sequence.documentType,
+        prefix: sequence.prefix,
+        padding: sequence.padding,
+      },
+    });
+  }
+
+  console.log(`  document sequences: ${DOCUMENT_SEQUENCES.length}`);
+}
+
 async function main(): Promise<void> {
   console.log("Seeding...");
 
   const permissionIds = await seedPermissions();
   await seedRoles(permissionIds);
   await seedAdminUser();
+  await seedTaxConfiguration();
+  await seedTaxPeriods();
+  await seedDocumentSequences();
 
   console.log("Seed complete.");
 }

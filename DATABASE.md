@@ -13,6 +13,7 @@ Last updated: 2026-08-13 (Phase 2)
 | Migration | Contents |
 | --- | --- |
 | `20260812235441_init_auth` | Users, roles, permissions, join tables, audit log |
+| `20260813141156_business_configuration` | Business profile, tax configuration, rates, periods, document sequences, settings — plus hand-written CHECK constraints |
 
 ### Tables
 
@@ -23,12 +24,34 @@ Last updated: 2026-08-13 (Phase 2)
 | `permissions` | `Permission` | Capability keyed `resource.action`. |
 | `user_roles` | `UserRole` | User ↔ role, composite PK, cascade delete. |
 | `role_permissions` | `RolePermission` | Role ↔ permission, composite PK, cascade delete. |
-| `audit_logs` | `AuditLog` | Append-only event record. Nothing writes to it yet. |
+| `audit_logs` | `AuditLog` | Append-only event record. Written by `writeAuditLog`. |
+| `business_profile` | `BusinessProfile` | Registration details for invoices and reports. Exactly one row. |
+| `tax_configurations` | `TaxConfiguration` | Effective-dated registration/regime. Superseded, never edited. |
+| `tax_rates` | `TaxRate` | Effective-dated rates, with `basis` separating gross-sales tax from invoice-line tax. |
+| `tax_periods` | `TaxPeriod` | Monthly/quarterly/annual periods with `OPEN`/`UNDER_REVIEW`/`LOCKED`. |
+| `document_sequences` | `DocumentSequence` | Server-side numbering, with optional BIR Authority to Print serial range. |
+| `settings` | `Setting` | Key/value JSONB for non-financial configuration. |
 
 Notes:
 
 - `audit_logs.user_id` is nullable with `onDelete: SetNull`, so deleting a user
   never destroys the audit trail.
+- **Effective-dated ranges are half-open**: `effective_from` is included,
+  `effective_to` is the first day *not* covered, `NULL` means current. A
+  changeover shares no day and leaves no gap. Non-overlap is enforced by the
+  service layer (`supersedePatch`), not by a database constraint — Prisma cannot
+  model an exclusion constraint, and adding one would fight future migrations.
+- **`business_profile` holds exactly one row**: `singleton` is `UNIQUE` *and*
+  constrained to `true` by a CHECK, so a second profile is impossible and no
+  report has to choose between two.
+- **12 CHECK constraints are hand-written** at the end of the migration (rate
+  between 0 and 100, ordered effective ranges, ordered ATP ranges, a locked
+  period must record `locked_at`, and so on). Prisma does not manage CHECK
+  constraints and leaves them alone; `prisma migrate status` reports no drift.
+- **`document_sequences.next_number` is advanced with an atomic
+  `UPDATE ... RETURNING`** (Prisma's `increment`) inside the caller's
+  transaction. No read-modify-write window, so no duplicate invoice numbers, and
+  a rolled-back transaction returns the number rather than leaving a gap.
 - There are deliberately **no `Session` / `Account` / `VerificationToken`
   tables**. Auth.js uses JWT sessions (mandatory with the Credentials
   provider), so no server-side session storage is required.
@@ -41,6 +64,20 @@ Notes:
 (ADMIN, MANAGER, CASHIER, DESIGNER, PRODUCTION, INVENTORY, ACCOUNTANT) with 128
 role-permission grants, and one administrator. Re-running never resets an
 existing user's password.
+
+It also seeds the business configuration from
+[src/config/business-defaults.ts](src/config/business-defaults.ts): a non-VAT
+percentage-tax configuration, both historical percentage tax rates (1% for the
+CREATE period, 3% from 1 July 2023), the 2026 quarterly and annual periods with
+their statutory 2551Q deadlines, and six document sequences.
+
+Two things it deliberately does **not** do:
+
+- **No business profile.** The registered address is required on every invoice
+  and is not known yet; a placeholder could end up printed on a real document.
+  It is entered through Settings instead.
+- **Never rewinds `next_number`.** Re-seeding updates a sequence's prefix and
+  padding only — rewinding would re-issue an invoice number already used.
 
 ## Engine and connection
 
@@ -110,6 +147,6 @@ Committed to now so the schema stays coherent as it grows:
 ```bash
 pnpm db:validate    # schema is valid
 pnpm db:generate    # regenerate the client
-pnpm db:seed        # connectivity check (currently no data to seed)
+pnpm db:seed        # idempotent: auth data + business configuration
 pnpm db:studio      # browse data
 ```

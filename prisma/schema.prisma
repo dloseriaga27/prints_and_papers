@@ -42,8 +42,11 @@ model User {
   createdAt    DateTime   @default(now()) @map("created_at")
   updatedAt    DateTime   @updatedAt @map("updated_at")
 
-  roles     UserRole[]
-  auditLogs AuditLog[]
+  roles             UserRole[]
+  auditLogs         AuditLog[]
+  taxConfigurations TaxConfiguration[]
+  lockedTaxPeriods  TaxPeriod[]
+  updatedSettings   Setting[]
 
   @@index([status])
   @@map("users")
@@ -126,4 +129,249 @@ model AuditLog {
   @@index([action, createdAt])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — Business configuration
+//
+// Everything tax-related here is *effective-dated*, never mutated in place: a
+// report for a past quarter must be reproducible with the configuration and
+// rates that were in force then (PROJECT_SPEC.md §30, CLAUDE.md — "Tax / BIR").
+// ---------------------------------------------------------------------------
+
+enum TaxRegistrationType {
+  VAT
+  NON_VAT_PERCENTAGE
+  VAT_EXEMPT
+}
+
+enum TaxpayerType {
+  SOLE_PROPRIETORSHIP
+  PARTNERSHIP
+  CORPORATION
+  COOPERATIVE
+}
+
+/// Income tax election. Relevant to percentage tax because electing the 8%
+/// gross-receipts option replaces it (see `TaxRateKind.PERCENTAGE_TAX`).
+enum IncomeTaxRegime {
+  GRADUATED
+  EIGHT_PERCENT_GROSS
+  CORPORATE
+}
+
+enum AccountingPeriodType {
+  CALENDAR
+  FISCAL
+}
+
+/// How the business is authorised to issue its sales documents. Determines
+/// whether document numbers may be generated freely or must be drawn from a
+/// BIR-authorised serial range.
+enum InvoiceAuthorisation {
+  MANUAL_ATP
+  LOOSE_LEAF
+  CAS
+  POS
+}
+
+enum TaxRateKind {
+  /// Seller's business tax on gross sales (NIRC Sec. 116) — NOT charged to the
+  /// customer and never itemised on an invoice.
+  PERCENTAGE_TAX
+  /// Output VAT, charged per invoice line. Unused while NON_VAT_PERCENTAGE.
+  VAT
+  WITHHOLDING_EXPANDED
+}
+
+/// Where a rate is applied. This is the distinction that keeps percentage tax
+/// off the customer's invoice while still being reportable.
+enum TaxRateBasis {
+  GROSS_SALES
+  INVOICE_LINE
+}
+
+enum TaxPeriodKind {
+  MONTHLY
+  QUARTERLY
+  ANNUAL
+}
+
+enum TaxPeriodStatus {
+  OPEN
+  UNDER_REVIEW
+  LOCKED
+}
+
+enum DocumentType {
+  SALES_INVOICE
+  QUOTE
+  ORDER
+  PAYMENT_RECEIPT
+  PURCHASE_ORDER
+  CREDIT_NOTE
+}
+
+/// The business's registration details, as they must appear on every invoice
+/// and report.
+///
+/// Exactly one row: `singleton` is unique and constrained to `true` by a CHECK
+/// added in the migration, so there can never be two profiles and no ambiguity
+/// about which one a report header used.
+model BusinessProfile {
+  id             String  @id @default(uuid(7))
+  singleton      Boolean @unique @default(true)
+  registeredName String  @map("registered_name")
+  tradeName      String? @map("trade_name")
+  /// Nine-digit TIN without the branch code, formatted `999-999-999`.
+  tin            String
+  /// Branch code, normally `00000` for a head office.
+  branchCode     String  @default("00000") @map("branch_code")
+  /// Revenue District Office code.
+  rdoCode        String? @map("rdo_code")
+
+  addressLine1 String  @map("address_line1")
+  addressLine2 String? @map("address_line2")
+  barangay     String?
+  city         String
+  province     String?
+  postalCode   String? @map("postal_code")
+
+  contactPhone String? @map("contact_phone")
+  contactEmail String? @map("contact_email")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("business_profile")
+}
+
+/// A version of the tax configuration, valid from `effectiveFrom` until
+/// `effectiveTo` (exclusive, null = current). Superseding a configuration
+/// closes the previous row instead of editing it.
+model TaxConfiguration {
+  id                   String               @id @default(uuid(7))
+  registrationType     TaxRegistrationType  @map("registration_type")
+  taxpayerType         TaxpayerType?        @map("taxpayer_type")
+  incomeTaxRegime      IncomeTaxRegime?     @map("income_tax_regime")
+  accountingPeriod     AccountingPeriodType @default(CALENDAR) @map("accounting_period")
+  /// 1-12. Always 1 for a calendar year.
+  fiscalYearStartMonth Int                  @default(1) @map("fiscal_year_start_month")
+
+  invoiceAuthorisation InvoiceAuthorisation? @map("invoice_authorisation")
+  /// Notice a non-VAT invoice must carry (RR 7-2024). Stored, not hard-coded,
+  /// because the wording is a regulatory detail that changes.
+  invoiceNotice        String?               @map("invoice_notice")
+  /// Above this single-transaction amount an invoice must be issued.
+  invoiceThreshold     Decimal?              @map("invoice_threshold") @db.Decimal(12, 2)
+
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  notes         String?
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  createdBy User? @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([effectiveFrom])
+  @@index([effectiveFrom, effectiveTo])
+  @@map("tax_configurations")
+}
+
+/// An effective-dated rate. Percentage tax has been 3%, then 1% (July 2020 to
+/// June 2023), then 3% again — a single mutable rate column could not reproduce
+/// a 2022 report.
+model TaxRate {
+  id    String       @id @default(uuid(7))
+  kind  TaxRateKind
+  basis TaxRateBasis
+  /// Percent, e.g. `3.0000` for 3%. Never a fraction.
+  rate  Decimal      @db.Decimal(7, 4)
+
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  /// Citation for the rate, e.g. "NIRC Sec. 116".
+  legalBasis    String?   @map("legal_basis")
+  notes         String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([kind, effectiveFrom])
+  @@index([kind, effectiveFrom, effectiveTo])
+  @@map("tax_rates")
+}
+
+/// A reporting/filing period. Locking a period is what stops back-dated edits
+/// from silently changing a filed figure.
+model TaxPeriod {
+  id       String        @id @default(uuid(7))
+  kind     TaxPeriodKind
+  year     Int
+  /// 1-4 for QUARTERLY, 1-12 for MONTHLY, always 1 for ANNUAL.
+  sequence Int
+
+  startDate      DateTime  @map("start_date") @db.Date
+  /// Inclusive last day of the period.
+  endDate        DateTime  @map("end_date") @db.Date
+  /// Statutory deadline, where one applies.
+  filingDeadline DateTime? @map("filing_deadline") @db.Date
+
+  status     TaxPeriodStatus @default(OPEN)
+  lockedAt   DateTime?       @map("locked_at")
+  lockedById String?         @map("locked_by_id")
+  notes      String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  lockedBy User? @relation(fields: [lockedById], references: [id], onDelete: SetNull)
+
+  @@unique([kind, year, sequence])
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("tax_periods")
+}
+
+/// Server-side document numbering. `nextNumber` is advanced with an atomic
+/// `UPDATE ... RETURNING`, so two concurrent sales can never take the same
+/// invoice number.
+///
+/// `atpNumber`/`rangeStart`/`rangeEnd` record a BIR Authority to Print serial
+/// range: when set, numbering must refuse to issue outside it rather than
+/// silently continuing past an authorised booklet.
+model DocumentSequence {
+  id           String       @id @default(uuid(7))
+  documentType DocumentType @unique @map("document_type")
+  prefix       String       @default("")
+  /// Zero-padding width of the numeric part.
+  padding      Int          @default(6)
+  nextNumber   Int          @default(1) @map("next_number")
+
+  atpNumber   String?   @map("atp_number")
+  atpIssuedAt DateTime? @map("atp_issued_at") @db.Date
+  rangeStart  Int?      @map("range_start")
+  rangeEnd    Int?      @map("range_end")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("document_sequences")
+}
+
+/// Non-tax configuration, keyed by a stable string. JSONB because settings are
+/// heterogeneous; anything with financial or reporting meaning gets a real
+/// column on a real model instead.
+model Setting {
+  key         String   @id
+  value       Json     @db.JsonB
+  description String?
+  updatedById String?  @map("updated_by_id")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("settings")
 }
