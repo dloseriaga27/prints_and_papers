@@ -26,6 +26,32 @@ function safeRedirectTarget(candidate: string | undefined): string {
   return candidate;
 }
 
+/**
+ * The `code` a `CredentialsSignin` carried, if any.
+ *
+ * Read defensively: Auth.js wraps the thrown error, and where the code ends up
+ * has moved between versions. Checking both the wrapped error's `code` and its
+ * message means an upgrade degrades to the generic wording rather than to a
+ * crash — and the E2E test covering the throttle would catch the degrade.
+ */
+function signInCode(error: AuthError): string | null {
+  const wrapped: unknown = error.cause?.err ?? error;
+
+  if (typeof wrapped !== "object" || wrapped === null) {
+    return null;
+  }
+
+  const code = (wrapped as { code?: unknown }).code;
+
+  if (typeof code === "string") {
+    return code;
+  }
+
+  const message = (wrapped as { message?: unknown }).message;
+
+  return typeof message === "string" ? message : null;
+}
+
 export async function login(
   _previousState: LoginState,
   formData: FormData,
@@ -50,6 +76,17 @@ export async function login(
     });
   } catch (error) {
     if (error instanceof AuthError) {
+      // The only distinction worth drawing. Being told you are locked out
+      // reveals nothing an attacker did not already know — they typed the
+      // address — while leaving someone who mistyped their password four times
+      // staring at "invalid credentials" is how support tickets are made.
+      if (signInCode(error) === "too_many_attempts") {
+        return {
+          error:
+            "Too many failed attempts for that email. Wait a few minutes and try again.",
+        };
+      }
+
       return { error: "Invalid email or password." };
     }
 

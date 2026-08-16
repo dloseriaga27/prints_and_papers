@@ -4,7 +4,8 @@ import type { TaxRateBasis, TaxRateKind } from "@/generated/prisma/enums";
 import { writeAuditLog } from "@/lib/audit/audit";
 import { prisma } from "@/lib/db/prisma";
 
-import { supersedePatch } from "./effective";
+import { supersedePatch } from "@/lib/effective";
+
 import { TaxError } from "./errors";
 import { formatDate } from "./periods";
 

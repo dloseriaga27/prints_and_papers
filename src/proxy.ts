@@ -19,6 +19,17 @@ export const proxy = auth((request) => {
 
   const isLoginPage = pathname === "/login";
 
+  /*
+    Machine-to-machine endpoints authenticate with a signature, not a session.
+    Redirecting one to the login page does not merely fail — a 307 preserves the
+    method, so a marketplace's POST arrives at /login and comes back 405, which
+    reads like a broken endpoint rather than a rejected request. The handler
+    does its own verification and refuses everything unverified.
+  */
+  if (pathname.startsWith("/api/integrations/")) {
+    return NextResponse.next();
+  }
+
   if (!isSignedIn && !isLoginPage) {
     const loginUrl = new URL("/login", request.nextUrl.origin);
 

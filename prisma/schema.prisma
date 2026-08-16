@@ -47,6 +47,23 @@ model User {
   taxConfigurations TaxConfiguration[]
   lockedTaxPeriods  TaxPeriod[]
   updatedSettings   Setting[]
+  createdCustomers  Customer[]
+  createdProducts   Product[]
+  priceChanges      ProductPrice[]
+  createdMaterials  Material[]
+  stockMovements    InventoryMovement[]
+  createdSuppliers  Supplier[]
+  purchaseOrders    PurchaseOrder[]
+
+  assignedOrders     Order[]              @relation("OrderAssignee")
+  createdOrders      Order[]              @relation("OrderCreator")
+  orderStatusChanges OrderStatusHistory[]
+
+  issuedDocuments  SalesDocument[] @relation("SalesDocumentIssuer")
+  voidedDocuments  SalesDocument[] @relation("SalesDocumentVoider")
+  receivedPayments Payment[]
+  processedRefunds Refund[]
+  recordedExpenses Expense[]
 
   @@index([status])
   @@map("users")
@@ -175,6 +192,19 @@ enum InvoiceAuthorisation {
   POS
 }
 
+/// Which document the shop actually hands a customer.
+///
+/// Under RR 7-2024 the **Sales Invoice** is the BIR primary sales document. An
+/// **Acknowledgement Receipt** is a *supplementary* document: it evidences that
+/// money changed hands, but it does not stand in for an invoice and is not
+/// valid for a buyer's claim of input tax. It is recorded here, effective-dated
+/// like everything else in this table, so a past period reproduces what was
+/// genuinely issued at the time rather than what is issued today.
+enum SalesDocumentType {
+  SALES_INVOICE
+  ACKNOWLEDGEMENT_RECEIPT
+}
+
 enum TaxRateKind {
   /// Seller's business tax on gross sales (NIRC Sec. 116) — NOT charged to the
   /// customer and never itemised on an invoice.
@@ -205,11 +235,23 @@ enum TaxPeriodStatus {
 
 enum DocumentType {
   SALES_INVOICE
+  /// Supplementary document, system-numbered — no Authority to Print applies.
+  ACKNOWLEDGEMENT_RECEIPT
   QUOTE
   ORDER
   PAYMENT_RECEIPT
   PURCHASE_ORDER
   CREDIT_NOTE
+  /// Money given back. Its own series, so a refund is never mistaken for a
+  /// sale in a numbered list of documents.
+  REFUND
+  /// Money spent. Numbered so an expense can be referred to unambiguously.
+  EXPENSE
+  /// Not a document, but a customer code needs the same concurrency-safe
+  /// allocator — two cashiers adding a customer at once must not collide.
+  CUSTOMER
+  /// Likewise for supplier codes.
+  SUPPLIER
 }
 
 /// The business's registration details, as they must appear on every invoice
@@ -258,6 +300,9 @@ model TaxConfiguration {
   /// 1-12. Always 1 for a calendar year.
   fiscalYearStartMonth Int                  @default(1) @map("fiscal_year_start_month")
 
+  /// What is issued to a customer under this configuration. Null only for rows
+  /// written before the distinction existed.
+  salesDocument        SalesDocumentType?    @map("sales_document")
   invoiceAuthorisation InvoiceAuthorisation? @map("invoice_authorisation")
   /// Notice a non-VAT invoice must carry (RR 7-2024). Stored, not hard-coded,
   /// because the wording is a regulatory detail that changes.
@@ -374,4 +419,992 @@ model Setting {
   updatedBy User? @relation(fields: [updatedById], references: [id], onDelete: SetNull)
 
   @@map("settings")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Catalogue and pricing
+//
+// These three enums are the database's copy of the pricing engine's vocabulary
+// (src/lib/pricing/types.ts). The schema is the source of truth: the TypeScript
+// constants are declared `satisfies` these generated types, so adding a value
+// here without adding it there is a compile error, and vice versa.
+// ---------------------------------------------------------------------------
+
+/// How a product's price is calculated (PROJECT_SPEC.md §8).
+enum PricingType {
+  FIXED
+  QUANTITY
+  AREA_SQFT
+  AREA_SQM
+  LENGTH
+  PAGES
+  HOURS
+  CUSTOM
+}
+
+/// Tax treatment of a sale line (PROJECT_SPEC.md §30). Under the current
+/// non-VAT registration every line is NON_TAXABLE — see `resolveLineTax`.
+enum TaxCategory {
+  TAXABLE
+  VAT_EXEMPT
+  ZERO_RATED
+  NON_TAXABLE
+}
+
+/// Linear units a dimension may be entered or priced in.
+enum LengthUnit {
+  mm
+  cm
+  m
+  in
+  ft
+}
+
+enum ProductType {
+  PHYSICAL_PRODUCT
+  PRINTING_SERVICE
+  CUSTOM_PRODUCT
+  SERVICE
+}
+
+/// Catalogue grouping. Configurable — the seeded set is a starting point.
+model Category {
+  id          String  @id @default(uuid(7))
+  name        String  @unique
+  slug        String  @unique
+  description String?
+  sortOrder   Int     @default(0) @map("sort_order")
+  isActive    Boolean @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@index([isActive, sortOrder])
+  @@map("categories")
+}
+
+/// A sellable product or service.
+///
+/// Note what is absent: there is no price column. Prices live in
+/// `ProductPrice`, effective-dated, and the current price is the row with no
+/// end date. A denormalised copy here would be a second source of truth for a
+/// financial value, and the two would eventually disagree.
+model Product {
+  id          String  @id @default(uuid(7))
+  sku         String  @unique
+  name        String
+  description String?
+
+  categoryId  String?     @map("category_id")
+  productType ProductType @map("product_type")
+  pricingType PricingType @map("pricing_type")
+
+  /// Tax treatment applied to lines for this product.
+  taxCategory TaxCategory @default(NON_TAXABLE) @map("tax_category")
+
+  /// Unit customers enter dimensions in, for area and length pricing.
+  dimensionUnit LengthUnit? @map("dimension_unit")
+  /// Unit the price is quoted per, for LENGTH pricing. Defaults to the above.
+  priceUnit     LengthUnit? @map("price_unit")
+
+  /// Floor for a calculated line, e.g. a one-square-foot minimum on tarpaulin.
+  minimumCharge Decimal? @map("minimum_charge") @db.Decimal(12, 2)
+
+  trackInventory Boolean @default(false) @map("track_inventory")
+  isActive       Boolean @default(true) @map("is_active")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  category   Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  createdBy  User?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  prices     ProductPrice[]
+  orderItems OrderItem[]
+
+  @@index([isActive])
+  @@index([categoryId])
+  @@index([productType])
+  @@index([name])
+  @@map("products")
+}
+
+/// Effective-dated catalogue price.
+///
+/// Changing a price closes the current row and opens a new one, so a quote or
+/// report for an earlier date still resolves the price that applied then
+/// (PROJECT_SPEC.md §6). Orders and invoices additionally snapshot the price
+/// they were charged, so they are unaffected by any later change at all.
+model ProductPrice {
+  id        String @id @default(uuid(7))
+  productId String @map("product_id")
+
+  /// Price per billable unit — per sq.ft., per page, per hour, per item.
+  price Decimal  @db.Decimal(12, 2)
+  /// What the item costs the business. Used for margin reporting.
+  cost  Decimal? @db.Decimal(12, 2)
+
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  reason        String?
+
+  changedById String?  @map("changed_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  changedBy User?   @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@unique([productId, effectiveFrom])
+  @@index([productId, effectiveFrom, effectiveTo])
+  @@map("product_prices")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 — Customers
+// ---------------------------------------------------------------------------
+
+enum CustomerType {
+  INDIVIDUAL
+  BUSINESS
+  GOVERNMENT
+  WALK_IN
+  ONLINE
+  MARKETPLACE
+}
+
+/// Customers are never deleted — they are referenced by orders and invoices,
+/// which are financial records. ARCHIVED hides them from day-to-day lists while
+/// keeping every document that points at them intact.
+enum CustomerStatus {
+  ACTIVE
+  INACTIVE
+  ARCHIVED
+}
+
+model Customer {
+  id           String       @id @default(uuid(7))
+  /// Human-readable reference, allocated server-side from a DocumentSequence.
+  customerCode String       @unique @map("customer_code")
+  type         CustomerType
+
+  /// A person's name. A business may leave these null and use `companyName`;
+  /// a CHECK constraint requires at least one of the three.
+  firstName     String? @map("first_name")
+  lastName      String? @map("last_name")
+  companyName   String? @map("company_name")
+  contactPerson String? @map("contact_person")
+
+  email String?
+  phone String?
+
+  addressLine1 String? @map("address_line1")
+  addressLine2 String? @map("address_line2")
+  barangay     String?
+  city         String?
+  province     String?
+  postalCode   String? @map("postal_code")
+
+  /// Nine digits formatted `999-999-999`, with the branch code kept separately.
+  /// Needed when a business customer requires an invoice in its own name.
+  tin        String?
+  branchCode String? @map("branch_code")
+
+  notes  String?
+  status CustomerStatus @default(ACTIVE)
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  createdBy      User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  orders         Order[]
+  salesDocuments SalesDocument[]
+
+  @@index([status])
+  @@index([type])
+  @@index([companyName])
+  @@index([lastName, firstName])
+  @@index([email])
+  @@index([phone])
+  @@index([createdAt])
+  @@map("customers")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 — Materials and inventory
+//
+// Stock is a **ledger**, never a column someone edits. The quantity on hand is
+// the sum of a material's movements, so history can always explain the number
+// and nothing can silently overwrite it (CLAUDE.md — "Inventory").
+// ---------------------------------------------------------------------------
+
+enum MaterialUnit {
+  PIECE
+  SHEET
+  ROLL
+  METER
+  SQUARE_METER
+  SQUARE_FOOT
+  LITER
+  KILOGRAM
+  BOX
+}
+
+/// Why stock moved. The type fixes the direction — see `movementDirection`.
+enum InventoryMovementType {
+  INITIAL_STOCK
+  PURCHASE
+  SALE
+  PRODUCTION_USAGE
+  ADJUSTMENT
+  RETURN
+  DAMAGE
+  WASTAGE
+  TRANSFER_IN
+  TRANSFER_OUT
+  REVERSAL
+}
+
+/// A consumable the shop buys and uses up: tarpaulin, ink, blank mugs.
+model Material {
+  id          String  @id @default(uuid(7))
+  sku         String  @unique
+  name        String
+  description String?
+  /// Free text rather than a relation: material groupings ("Ink", "Vinyl") are
+  /// not the same taxonomy as the customer-facing product catalogue.
+  category    String?
+
+  unit MaterialUnit
+
+  /// Latest known purchase cost. Historic cost lives on each movement, so a
+  /// change here never rewrites what past consumption was valued at.
+  costPerUnit  Decimal @map("cost_per_unit") @db.Decimal(12, 4)
+  /// Stock at or below this level is flagged for reordering.
+  reorderLevel Decimal @default(0) @map("reorder_level") @db.Decimal(14, 4)
+
+  isActive Boolean @default(true) @map("is_active")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  createdBy          User?               @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  movements          InventoryMovement[]
+  purchaseOrderItems PurchaseOrderItem[]
+
+  @@index([isActive])
+  @@index([category])
+  @@index([name])
+  @@map("materials")
+}
+
+/// One line of the stock ledger. Append-only: corrections are new rows.
+model InventoryMovement {
+  id         String                @id @default(uuid(7))
+  materialId String                @map("material_id")
+  type       InventoryMovementType
+
+  /// **Signed**, and that is the single convention across the system: positive
+  /// moves stock in, negative moves it out. The sign is derived from `type` by
+  /// `signedQuantity`, never supplied by a caller, so a purchase cannot be
+  /// recorded as a deduction by accident.
+  quantity Decimal @db.Decimal(14, 4)
+
+  /// Cost per unit *at the time of this movement*, so consumption can be valued
+  /// against what the stock actually cost rather than today's price.
+  unitCost Decimal? @map("unit_cost") @db.Decimal(12, 4)
+
+  /// What caused it — an order, a purchase, a stocktake. Left loose because the
+  /// referenced modules do not exist yet.
+  referenceType String? @map("reference_type")
+  referenceId   String? @map("reference_id")
+
+  /// Required for adjustments, damage and wastage (enforced in the service).
+  reason String?
+
+  /// Set when this row reverses an earlier one. A reversal never deletes the
+  /// original; both stay in the ledger.
+  reversalOfId String? @unique @map("reversal_of_id")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  material   Material           @relation(fields: [materialId], references: [id], onDelete: Restrict)
+  createdBy  User?              @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  reversalOf InventoryMovement? @relation("MovementReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy InventoryMovement? @relation("MovementReversal")
+
+  @@index([materialId, createdAt])
+  @@index([type])
+  @@index([referenceType, referenceId])
+  @@map("inventory_movements")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7 — Suppliers and purchasing
+//
+// A purchase order is a document, so it gets a server-issued number and totals
+// the server computes from its own lines. Receiving is the only thing that
+// moves stock, and it does so through the Phase 6 ledger — there is no second
+// path that increments a quantity (PROJECT_SPEC.md §13, §14, §46).
+// ---------------------------------------------------------------------------
+
+/// PROJECT_SPEC.md §14. `RECEIVED` and `CANCELLED` are terminal.
+enum PurchaseOrderStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+/// A business the shop buys materials from.
+model Supplier {
+  id String @id @default(uuid(7))
+  /// Human-readable reference, allocated server-side from a DocumentSequence.
+  supplierCode String @unique @map("supplier_code")
+
+  companyName   String  @map("company_name")
+  contactPerson String? @map("contact_person")
+
+  email String?
+  phone String?
+
+  addressLine1 String? @map("address_line1")
+  addressLine2 String? @map("address_line2")
+  barangay     String?
+  city         String?
+  province     String?
+  postalCode   String? @map("postal_code")
+
+  /// Needed on the shop's own purchase records, and for any future BIR
+  /// summary list of suppliers.
+  tin        String?
+  branchCode String? @map("branch_code")
+
+  notes    String?
+  isActive Boolean @default(true) @map("is_active")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  createdBy      User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  purchaseOrders PurchaseOrder[]
+  expenses       Expense[]
+
+  @@index([isActive])
+  @@index([companyName])
+  @@index([email])
+  @@index([phone])
+  @@map("suppliers")
+}
+
+/// An order placed with a supplier.
+///
+/// The money columns are **derived**: they are recomputed from the items on
+/// every write and never accepted from the browser (CLAUDE.md — "Never trust
+/// the browser for totals").
+model PurchaseOrder {
+  id         String              @id @default(uuid(7))
+  poNumber   String              @unique @map("po_number")
+  supplierId String              @map("supplier_id")
+  status     PurchaseOrderStatus @default(DRAFT)
+
+  orderDate    DateTime  @map("order_date") @db.Date
+  expectedDate DateTime? @map("expected_date") @db.Date
+
+  subtotal Decimal @db.Decimal(14, 2)
+  /// Input tax. Zero for a non-VAT buyer, who cannot claim it — see
+  /// `src/lib/purchasing/totals.ts` for why it is not split out of the cost.
+  taxTotal Decimal @default(0) @map("tax_total") @db.Decimal(14, 2)
+  total    Decimal @db.Decimal(14, 2)
+
+  notes String?
+
+  /// Milestones, so the history is legible without reading the audit log.
+  orderedAt       DateTime? @map("ordered_at")
+  receivedAt      DateTime? @map("received_at")
+  cancelledAt     DateTime? @map("cancelled_at")
+  cancelledReason String?   @map("cancelled_reason")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  supplier  Supplier            @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  createdBy User?               @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  items     PurchaseOrderItem[]
+
+  @@index([supplierId])
+  @@index([status])
+  @@index([orderDate])
+  @@map("purchase_orders")
+}
+
+/// One material on a purchase order.
+model PurchaseOrderItem {
+  id              String @id @default(uuid(7))
+  purchaseOrderId String @map("purchase_order_id")
+  materialId      String @map("material_id")
+
+  quantity Decimal @db.Decimal(14, 4)
+  unitCost Decimal @map("unit_cost") @db.Decimal(12, 4)
+
+  /// Running total of what has actually arrived. Kept in step with the ledger
+  /// by `receivePurchaseOrder`, which writes both in one transaction; a CHECK
+  /// stops it exceeding the ordered quantity.
+  receivedQuantity Decimal @default(0) @map("received_quantity") @db.Decimal(14, 4)
+
+  /// `quantity × unitCost`, rounded to centavos by the server.
+  lineTotal Decimal @map("line_total") @db.Decimal(14, 2)
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  material      Material      @relation(fields: [materialId], references: [id], onDelete: Restrict)
+
+  /// One line per material, so a receipt cannot be ambiguous about which line
+  /// it fills.
+  @@unique([purchaseOrderId, materialId])
+  @@index([materialId])
+  @@map("purchase_order_items")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8 — Orders and production
+//
+// An order is a **transaction record**, so every line stores what was true when
+// it was placed: the price, the measurements, the tax treatment and the
+// derivation. A catalogue price change must never alter what a past order says
+// it charged (PROJECT_SPEC.md §16 — "Store historical values on transaction
+// records").
+//
+// Money is computed by the pricing engine on the server and written here; no
+// total on this table ever comes from a request body.
+// ---------------------------------------------------------------------------
+
+/// Where an order came from. Marketplace sources are modelled now so an
+/// integration has somewhere to put its orders later.
+enum OrderSource {
+  POS
+  WALK_IN
+  WEBSITE
+  SHOPEE
+  TIKTOK_SHOP
+  MANUAL
+}
+
+/// PROJECT_SPEC.md §17. Transitions are enforced by `src/lib/orders/status.ts`,
+/// not by this enum — a value list cannot say which moves are legal.
+enum OrderStatus {
+  QUOTE
+  PENDING_PAYMENT
+  DEPOSIT_PAID
+  PAID
+  FOR_DESIGN
+  DESIGN_APPROVED
+  FOR_PRINTING
+  PRINTING
+  QUALITY_CHECK
+  READY_FOR_PICKUP
+  COMPLETED
+  ON_HOLD
+  CANCELLED
+  REFUNDED
+}
+
+enum OrderPriority {
+  NORMAL
+  RUSH
+}
+
+/// How a line discount was expressed. Stored alongside the resulting amount so
+/// a receipt can say "10% off" rather than only the peso figure.
+enum DiscountType {
+  PERCENTAGE
+  AMOUNT
+}
+
+/// Customer work: a quote that becomes a job that becomes a completed order.
+model Order {
+  id          String      @id @default(uuid(7))
+  orderNumber String      @unique @map("order_number")
+  customerId  String      @map("customer_id")
+  source      OrderSource @default(MANUAL)
+  status      OrderStatus @default(QUOTE)
+
+  /// Derived from the items by the pricing engine on every write. Never taken
+  /// from a request (CLAUDE.md — "Never trust the browser for totals").
+  subtotal      Decimal @db.Decimal(14, 2)
+  discountTotal Decimal @default(0) @map("discount_total") @db.Decimal(14, 2)
+  taxTotal      Decimal @default(0) @map("tax_total") @db.Decimal(14, 2)
+  total         Decimal @db.Decimal(14, 2)
+
+  /// Deliberately no `amount_paid` or `balance` column. What has been paid is
+  /// the sum of the payments against this order, and a cached copy would be a
+  /// second source of truth for money — the same call made for stock and for
+  /// product prices. The payments module arrives in Phase 10.
+
+  priority     OrderPriority @default(NORMAL)
+  dueDate      DateTime?     @map("due_date") @db.Date
+  assignedToId String?       @map("assigned_to_id")
+
+  notes String?
+
+  /// Milestones, so the history reads without joining the status table.
+  placedAt        DateTime? @map("placed_at")
+  completedAt     DateTime? @map("completed_at")
+  cancelledAt     DateTime? @map("cancelled_at")
+  cancelledReason String?   @map("cancelled_reason")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  customer   Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  assignedTo User?                @relation("OrderAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy  User?                @relation("OrderCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  items         OrderItem[]
+  history       OrderStatusHistory[]
+  payments      Payment[]
+  salesDocument SalesDocument?
+  refunds       Refund[]
+  externalOrder ExternalOrder?
+
+  @@index([customerId])
+  @@index([status])
+  @@index([source])
+  @@index([dueDate])
+  @@index([createdAt])
+  @@index([assignedToId])
+  @@map("orders")
+}
+
+/// One priced line of an order.
+///
+/// Everything the pricing engine produced is stored, including the derivation,
+/// because a receipt and an audit both have to explain the number months later
+/// — after the catalogue price has moved on.
+model OrderItem {
+  id        String  @id @default(uuid(7))
+  orderId   String  @map("order_id")
+  /// Null for a custom, non-catalogue line. The snapshot below is what the
+  /// order actually charged either way.
+  productId String? @map("product_id")
+
+  sku         String?
+  productName String  @map("product_name")
+  description String?
+
+  pricingType   PricingType @map("pricing_type")
+  dimensionUnit String?     @map("dimension_unit")
+  priceUnit     String?     @map("price_unit")
+
+  /// Measurements as entered. Null for pricing types that do not use them.
+  width       Decimal? @db.Decimal(14, 4)
+  height      Decimal? @db.Decimal(14, 4)
+  length      Decimal? @db.Decimal(14, 4)
+  pages       Decimal? @db.Decimal(14, 4)
+  hours       Decimal? @db.Decimal(14, 4)
+  customUnits Decimal? @map("custom_units") @db.Decimal(14, 4)
+
+  quantity          Decimal @db.Decimal(14, 4)
+  /// The catalogue price in force when the order was placed.
+  unitPrice         Decimal @map("unit_price") @db.Decimal(12, 4)
+  /// Billable units for ONE item, e.g. 12 sq.ft. for a 3ft x 4ft tarpaulin.
+  billableUnits     Decimal @map("billable_units") @db.Decimal(14, 4)
+  billableUnitLabel String  @map("billable_unit_label")
+
+  unitSubtotal Decimal @map("unit_subtotal") @db.Decimal(14, 2)
+  subtotal     Decimal @db.Decimal(14, 2)
+
+  discountType   DiscountType? @map("discount_type")
+  discountValue  Decimal?      @map("discount_value") @db.Decimal(14, 4)
+  discountAmount Decimal       @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  netAmount      Decimal       @map("net_amount") @db.Decimal(14, 2)
+
+  /// Tax as it was treated on the day, not as it would be treated today.
+  taxCategory  TaxCategory @map("tax_category")
+  taxRate      Decimal     @default(0) @map("tax_rate") @db.Decimal(7, 4)
+  taxInclusive Boolean     @default(false) @map("tax_inclusive")
+  taxAmount    Decimal     @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  taxableBase  Decimal     @default(0) @map("taxable_base") @db.Decimal(14, 2)
+
+  total Decimal @db.Decimal(14, 2)
+
+  /// The pricing engine's human-readable steps, kept verbatim so a line can be
+  /// explained without re-deriving it against today's configuration.
+  derivation Json?
+
+  notes     String?
+  sortOrder Int     @default(0) @map("sort_order")
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+/// Every status change, including the one that created the order.
+///
+/// Append-only. `fromStatus` is what makes ON_HOLD reversible: resuming reads
+/// the status the order was held from rather than guessing one.
+model OrderStatusHistory {
+  id         String       @id @default(uuid(7))
+  orderId    String       @map("order_id")
+  fromStatus OrderStatus? @map("from_status")
+  toStatus   OrderStatus  @map("to_status")
+  reason     String?
+
+  changedById String?  @map("changed_by_id")
+  changedAt   DateTime @default(now()) @map("changed_at")
+
+  order     Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  changedBy User? @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([orderId, changedAt])
+  @@map("order_status_history")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 9 — Point of sale
+//
+// A counter sale is one transaction: price the cart from the catalogue, create
+// the order, issue the document the customer is handed, record the money, write
+// the audit trail — and roll all of it back together if any step fails
+// (CLAUDE.md — "POS").
+// ---------------------------------------------------------------------------
+
+/// PROJECT_SPEC.md §20. Marketplace methods exist so an integration has
+/// somewhere to record how it was paid.
+enum PaymentMethod {
+  CASH
+  GCASH
+  MAYA
+  BANK_TRANSFER
+  CARD
+  SHOPEE
+  TIKTOK_SHOP
+  OTHER
+}
+
+/// A payment is never edited or deleted to hide a correction — it is voided,
+/// and a refund (Phase 10) is its own record (PROJECT_SPEC.md §22).
+enum PaymentStatus {
+  COMPLETED
+  VOIDED
+}
+
+/// The document actually handed to the customer.
+///
+/// Called `SalesDocument` rather than `Invoice` on purpose: the business
+/// currently issues an **Acknowledgement Receipt**, which is a supplementary
+/// document and explicitly *not* a BIR sales invoice. A table called `invoices`
+/// full of things that are not invoices is exactly the mislabelling the rest of
+/// this system goes out of its way to avoid. `documentType` records which was
+/// issued, and the numbering comes from that type's own series.
+///
+/// There are no document *items*: the order's items are already a snapshot of
+/// what was charged, and a second copy would be a second source of truth. The
+/// document snapshots the money and the regulatory facts that were true when it
+/// was issued.
+model SalesDocument {
+  id             String            @id @default(uuid(7))
+  documentNumber String            @unique @map("document_number")
+  documentType   SalesDocumentType @map("document_type")
+
+  /// One document per order today. Partial or consolidated invoicing would
+  /// relax this, and would need document items to go with it.
+  orderId    String @unique @map("order_id")
+  customerId String @map("customer_id")
+
+  issuedAt DateTime @default(now()) @map("issued_at")
+
+  /// Snapshot of the money as issued. Equal to the order's totals when the
+  /// document is created, and never recomputed from it afterwards.
+  subtotal      Decimal @db.Decimal(14, 2)
+  discountTotal Decimal @default(0) @map("discount_total") @db.Decimal(14, 2)
+  taxTotal      Decimal @default(0) @map("tax_total") @db.Decimal(14, 2)
+  total         Decimal @db.Decimal(14, 2)
+
+  /// The notice the document had to carry, copied from the tax configuration in
+  /// force. Stored because the wording is a regulatory detail that changes, and
+  /// a reprint must match the paper the customer was given.
+  notice String?
+
+  /// Who the document was made out to, when that is not the customer record.
+  ///
+  /// A counter sale is booked against the shared walk-in customer so the
+  /// customer list stays usable, but the person in front of the counter may
+  /// still give a name — and a document that identifies its buyer is worth more
+  /// than one that says "Walk-in customer". Captured here rather than as a new
+  /// customer row, and snapshotted like everything else on this table so a
+  /// reprint matches the paper.
+  buyerName    String? @map("buyer_name")
+  buyerPhone   String? @map("buyer_phone")
+  buyerAddress String? @map("buyer_address")
+
+  /// Voiding, never deleting (CLAUDE.md — "Finalized financial records must not
+  /// be silently deleted or rewritten").
+  voidedAt     DateTime? @map("voided_at")
+  voidedReason String?   @map("voided_reason")
+  voidedById   String?   @map("voided_by_id")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  customer  Customer  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  voidedBy  User?     @relation("SalesDocumentVoider", fields: [voidedById], references: [id], onDelete: SetNull)
+  createdBy User?     @relation("SalesDocumentIssuer", fields: [createdById], references: [id], onDelete: SetNull)
+  payments  Payment[]
+  refunds   Refund[]
+
+  @@index([customerId])
+  @@index([documentType])
+  @@index([issuedAt])
+  @@map("sales_documents")
+}
+
+/// Money received against an order.
+///
+/// Multiple payments per order are the normal case — a deposit now, the balance
+/// on collection — so what has been paid is the sum of these rows and never a
+/// column on the order.
+model Payment {
+  id              String  @id @default(uuid(7))
+  orderId         String  @map("order_id")
+  salesDocumentId String? @map("sales_document_id")
+
+  method PaymentMethod
+  amount Decimal       @db.Decimal(14, 2)
+
+  /// GCash/Maya reference, bank transaction number, card approval code.
+  referenceNumber String? @map("reference_number")
+
+  status PaymentStatus @default(COMPLETED)
+
+  receivedAt DateTime @default(now()) @map("received_at")
+  notes      String?
+
+  /// Voiding, never deleting. A refund is a separate record (PROJECT_SPEC.md
+  /// §22 — "Never edit an original payment merely to hide a refund").
+  voidedAt     DateTime? @map("voided_at")
+  voidedReason String?   @map("voided_reason")
+
+  receivedById String?  @map("received_by_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  salesDocument SalesDocument? @relation(fields: [salesDocumentId], references: [id], onDelete: SetNull)
+  receivedBy    User?          @relation(fields: [receivedById], references: [id], onDelete: SetNull)
+  refunds       Refund[]
+
+  @@index([orderId])
+  @@index([salesDocumentId])
+  @@index([method])
+  @@index([receivedAt])
+  @@index([status])
+  @@map("payments")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 10 — Finance
+//
+// Money that has moved is never edited. A payment taken in error is voided; a
+// payment given back is a **refund**, which is its own record with its own
+// number, reason and approver (PROJECT_SPEC.md §22 — "Never edit an original
+// payment merely to hide a refund").
+// ---------------------------------------------------------------------------
+
+/// PROJECT_SPEC.md §24. A stable list, because expenses are reported on by
+/// category and a free-text category makes a year-on-year comparison guesswork.
+enum ExpenseCategory {
+  RENT
+  ELECTRICITY
+  INTERNET
+  SALARIES
+  MATERIALS
+  INK
+  EQUIPMENT
+  MAINTENANCE
+  TRANSPORTATION
+  DELIVERY
+  ADVERTISING
+  SOFTWARE
+  BANK_FEES
+  MARKETPLACE_FEES
+  OTHER
+}
+
+/// Money given back to a customer.
+///
+/// Separate from `Payment` on purpose: a refund has its own authorisation, its
+/// own reason and its own number, and netting it off the original payment would
+/// destroy the record that money went out as well as in.
+model Refund {
+  id           String @id @default(uuid(7))
+  refundNumber String @unique @map("refund_number")
+
+  orderId         String  @map("order_id")
+  salesDocumentId String  @map("sales_document_id")
+  /// The payment being given back, when the refund answers to exactly one.
+  /// Null for a refund spread across several, or against the sale as a whole.
+  paymentId       String? @map("payment_id")
+
+  amount Decimal       @db.Decimal(14, 2)
+  method PaymentMethod
+  /// Required for anything that is not cash — see `requiresReference`.
+  referenceNumber String? @map("reference_number")
+
+  /// Never optional. A refund with no stated reason is indistinguishable from
+  /// money going missing.
+  reason String
+
+  processedById String?  @map("processed_by_id")
+  processedAt   DateTime @default(now()) @map("processed_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  order         Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  salesDocument SalesDocument @relation(fields: [salesDocumentId], references: [id], onDelete: Restrict)
+  payment       Payment?      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  processedBy   User?         @relation(fields: [processedById], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([salesDocumentId])
+  @@index([processedAt])
+  @@map("refunds")
+}
+
+/// Money the business spends.
+///
+/// Never deleted — an expense that was recorded and then vanished is a hole in
+/// the books. Corrections are edits with an audit record behind them.
+model Expense {
+  id            String          @id @default(uuid(7))
+  expenseNumber String          @unique @map("expense_number")
+  category      ExpenseCategory
+
+  /// The date the expense belongs to, which is not always the day it was keyed.
+  expenseDate DateTime @map("expense_date") @db.Date
+
+  payee  String
+  amount Decimal @db.Decimal(14, 2)
+
+  method          PaymentMethod
+  referenceNumber String?       @map("reference_number")
+
+  description String?
+
+  /// Optional link to the supplier it was paid to, when there is one on file.
+  supplierId String? @map("supplier_id")
+
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  supplier  Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  createdBy User?     @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([category])
+  @@index([expenseDate])
+  @@index([supplierId])
+  @@map("expenses")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 14 — Marketplace integrations
+//
+// PROJECT_SPEC.md §58: marketplace → webhook → adapter → external order →
+// idempotency check → customer mapping → internal order.
+//
+// The pipeline is built; the *connection* is not. Nothing here talks to Shopee
+// or TikTok Shop, because doing so needs partner credentials this system has
+// never been given. What exists is the half that belongs to this business: a
+// verified payload becomes exactly one internal order, or it fails loudly and
+// can be retried.
+// ---------------------------------------------------------------------------
+
+enum IntegrationChannel {
+  SHOPEE
+  TIKTOK_SHOP
+}
+
+enum ExternalOrderStatus {
+  /// Accepted and stored, not yet turned into an internal order.
+  RECEIVED
+  IMPORTED
+  /// Tried and failed. The payload is kept so it can be retried.
+  FAILED
+  /// Deliberately not imported — a test order, a duplicate the shop keyed by
+  /// hand, a cancellation that arrived before the order did.
+  IGNORED
+}
+
+/// The shop's connection to one marketplace.
+///
+/// One row per channel. `webhookSecret` is the shared secret a signature is
+/// verified against and is never selected into anything that reaches a browser.
+model IntegrationAccount {
+  id      String             @id @default(uuid(7))
+  channel IntegrationChannel @unique
+
+  /// The marketplace's own identifier for this shop.
+  shopReference String? @map("shop_reference")
+
+  /// Nothing is accepted from a channel that is not enabled, even with a valid
+  /// signature — turning it off must actually stop it.
+  isEnabled Boolean @default(false) @map("is_enabled")
+
+  webhookSecret String?   @map("webhook_secret")
+  connectedAt   DateTime? @map("connected_at")
+
+  notes String?
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  externalOrders ExternalOrder[]
+
+  @@map("integration_accounts")
+}
+
+/// An order as the marketplace sent it.
+///
+/// Kept verbatim alongside the internal order it produced, so a disagreement
+/// with a payout report can be settled by looking at what actually arrived
+/// rather than at what this system made of it.
+model ExternalOrder {
+  id      String             @id @default(uuid(7))
+  channel IntegrationChannel
+
+  /// The marketplace's order number.
+  externalId String              @map("external_id")
+  status     ExternalOrderStatus @default(RECEIVED)
+
+  /// The payload exactly as received, after signature verification.
+  payload Json
+
+  /// Why the import failed, when it did.
+  error String?
+
+  orderId String? @unique @map("order_id")
+
+  receivedAt  DateTime  @default(now()) @map("received_at")
+  processedAt DateTime? @map("processed_at")
+
+  account IntegrationAccount @relation(fields: [channel], references: [channel], onDelete: Restrict)
+  order   Order?             @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  /// **The idempotency guarantee** (PROJECT_SPEC.md §58 — "External order IDs
+  /// must be unique per integration"). A marketplace that delivers the same
+  /// webhook twice — which they all do — cannot produce two orders.
+  @@unique([channel, externalId])
+  @@index([status])
+  @@index([receivedAt])
+  @@map("external_orders")
 }

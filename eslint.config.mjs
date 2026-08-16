@@ -15,6 +15,18 @@ const eslintConfig = defineConfig([
     // Generated Prisma client — machine-written, ships with @ts-nocheck.
     "src/generated/**",
   ]),
+  {
+    rules: {
+      // Server actions have a fixed `(previousState, formData)` signature that
+      // `useActionState` supplies, so an action that needs neither still has to
+      // declare both. The codebase already marks those `_previousState` /
+      // `_formData`; this makes the leading underscore mean what it looks like.
+      "@typescript-eslint/no-unused-vars": [
+        "warn",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
+    },
+  },
 ]);
 
 export default eslintConfig;

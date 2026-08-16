@@ -9,6 +9,11 @@ import type { JWT } from "next-auth/jwt";
 import { z } from "zod";
 
 import { verifyPassword } from "@/lib/auth/password";
+import {
+  checkSignInThrottle,
+  recordSignInFailure,
+  recordSignInSuccess,
+} from "@/lib/auth/sign-in-audit";
 import { prisma } from "@/lib/db/prisma";
 
 declare module "next-auth" {
@@ -34,6 +39,18 @@ export type { JWT };
  */
 class InvalidLoginError extends CredentialsSignin {
   override code = "invalid_credentials";
+}
+
+/**
+ * Too many failures against this address.
+ *
+ * A distinct code, and deliberately so: telling someone they are locked out
+ * reveals nothing an attacker did not already know — they typed the address —
+ * while leaving a legitimate user who mistyped their password four times
+ * staring at "invalid credentials" is how support tickets are made.
+ */
+class TooManyAttemptsError extends CredentialsSignin {
+  override code = "too_many_attempts";
 }
 
 const signInSchema = z.object({
@@ -73,6 +90,16 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           throw new InvalidLoginError();
         }
 
+        // Checked before the password is even looked at, so a locked-out
+        // identity costs an attacker a cheap read rather than a bcrypt compare.
+        const throttle = await checkSignInThrottle(parsed.data.email);
+
+        if (!throttle.allowed) {
+          await recordSignInFailure(parsed.data.email, "THROTTLED");
+
+          throw new TooManyAttemptsError();
+        }
+
         const user = await prisma.user.findUnique({
           where: { email: parsed.data.email },
           select: {
@@ -92,6 +119,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         );
 
         if (!user || !passwordMatches || user.status !== "ACTIVE") {
+          // The reason is recorded for whoever reads the log; the browser is
+          // told only that the credentials were invalid.
+          await recordSignInFailure(
+            parsed.data.email,
+            !user
+              ? "NO_SUCH_USER"
+              : !passwordMatches
+                ? "WRONG_PASSWORD"
+                : "INACTIVE",
+          );
+
           throw new InvalidLoginError();
         }
 
@@ -99,6 +137,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           where: { id: user.id },
           data: { lastLoginAt: new Date() },
         });
+
+        await recordSignInSuccess(parsed.data.email, user.id);
 
         return { id: user.id, email: user.email, name: user.name };
       },

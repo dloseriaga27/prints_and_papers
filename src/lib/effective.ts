@@ -1,19 +1,46 @@
-import { TaxError } from "./errors";
-
 /**
- * Resolution of effective-dated records (tax configurations, tax rates).
+ * Resolution of effective-dated records.
+ *
+ * Used for anything whose past values must stay reproducible: tax
+ * configurations, tax rates, catalogue prices. A report for a past period must
+ * resolve the value that was in force *then*, which is the whole reason these
+ * records are versioned rather than mutated (CLAUDE.md — historically
+ * reproducible tax settings; PROJECT_SPEC.md §6 — changing a catalogue price
+ * must not modify existing orders).
  *
  * Pure, so the same rules are used by the database layer, by reports and by
- * tests. A report for a past period must resolve the configuration that was in
- * force *then* — that is the whole reason these records are versioned rather
- * than mutated (CLAUDE.md — "Tax settings must be ... historically
- * reproducible").
+ * tests.
  *
  * Ranges are half-open: `effectiveFrom` is included, `effectiveTo` is the first
  * day NOT covered, and `null` means "still in force". Half-open is what makes a
  * change-over unambiguous — the old row ends on the same date the new one
  * begins, with no shared day and no gap.
  */
+
+export const EFFECTIVE_DATING_ERROR_CODES = [
+  "OVERLAPPING_EFFECTIVE_RANGE",
+  "INVALID_EFFECTIVE_RANGE",
+] as const;
+
+export type EffectiveDatingErrorCode =
+  (typeof EFFECTIVE_DATING_ERROR_CODES)[number];
+
+/** Raised when a set of effective-dated records would become inconsistent. */
+export class EffectiveDatingError extends Error {
+  readonly code: EffectiveDatingErrorCode;
+  readonly field: string | undefined;
+
+  constructor(
+    code: EffectiveDatingErrorCode,
+    message: string,
+    field?: string,
+  ) {
+    super(message);
+    this.name = "EffectiveDatingError";
+    this.code = code;
+    this.field = field;
+  }
+}
 
 export type EffectiveDated = {
   effectiveFrom: Date;
@@ -45,7 +72,7 @@ export function resolveEffective<T extends EffectiveDated>(
   const matches = records.filter((record) => coversDate(record, at));
 
   if (matches.length > 1) {
-    throw new TaxError(
+    throw new EffectiveDatingError(
       "OVERLAPPING_EFFECTIVE_RANGE",
       `${matches.length} records are in force on ${at.toISOString().slice(0, 10)}; ranges must not overlap.`,
     );
@@ -99,7 +126,7 @@ export function assertValidRange(record: EffectiveDated, field = "effectiveTo"):
     record.effectiveTo !== null &&
     record.effectiveTo.getTime() <= record.effectiveFrom.getTime()
   ) {
-    throw new TaxError(
+    throw new EffectiveDatingError(
       "INVALID_EFFECTIVE_RANGE",
       "effectiveTo must be later than effectiveFrom.",
       field,
@@ -121,7 +148,7 @@ export function supersedePatch<T extends EffectiveDated>(
   const open = records.filter((record) => record.effectiveTo === null);
 
   if (open.length > 1) {
-    throw new TaxError(
+    throw new EffectiveDatingError(
       "OVERLAPPING_EFFECTIVE_RANGE",
       `${open.length} records are open-ended; at most one may be.`,
     );
@@ -134,7 +161,7 @@ export function supersedePatch<T extends EffectiveDated>(
   }
 
   if (from.getTime() <= current.effectiveFrom.getTime()) {
-    throw new TaxError(
+    throw new EffectiveDatingError(
       "INVALID_EFFECTIVE_RANGE",
       "A new version must start after the version it supersedes.",
       "effectiveFrom",

@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   assertValidRange,
   coversDate,
+  EffectiveDatingError,
   findOverlaps,
   resolveEffective,
   supersedePatch,
 } from "./effective";
-import { TaxError } from "./errors";
-import { utcDate } from "./periods";
+import { utcDate } from "./tax/periods";
 
 const RATE_1_PERCENT = {
   name: "1%",
@@ -61,7 +61,7 @@ describe("resolveEffective", () => {
     ];
 
     expect(() => resolveEffective(overlapping, utcDate(2026, 1, 1))).toThrow(
-      TaxError,
+      EffectiveDatingError,
     );
   });
 });
@@ -104,14 +104,14 @@ describe("assertValidRange", () => {
         effectiveFrom: utcDate(2026, 6, 1),
         effectiveTo: utcDate(2026, 6, 1),
       }),
-    ).toThrow(TaxError);
+    ).toThrow(EffectiveDatingError);
 
     expect(() =>
       assertValidRange({
         effectiveFrom: utcDate(2026, 6, 1),
         effectiveTo: utcDate(2026, 1, 1),
       }),
-    ).toThrow(TaxError);
+    ).toThrow(EffectiveDatingError);
   });
 });
 
@@ -129,8 +129,8 @@ describe("supersedePatch", () => {
   });
 
   it("refuses to start a new version at or before the current one", () => {
-    expect(() => supersedePatch(RATES, utcDate(2023, 7, 1))).toThrow(TaxError);
-    expect(() => supersedePatch(RATES, utcDate(2020, 1, 1))).toThrow(TaxError);
+    expect(() => supersedePatch(RATES, utcDate(2023, 7, 1))).toThrow(EffectiveDatingError);
+    expect(() => supersedePatch(RATES, utcDate(2020, 1, 1))).toThrow(EffectiveDatingError);
   });
 
   it("refuses to act when two records are already open", () => {
@@ -139,6 +139,6 @@ describe("supersedePatch", () => {
       { name: "other", effectiveFrom: utcDate(2025, 1, 1), effectiveTo: null },
     ];
 
-    expect(() => supersedePatch(broken, utcDate(2027, 1, 1))).toThrow(TaxError);
+    expect(() => supersedePatch(broken, utcDate(2027, 1, 1))).toThrow(EffectiveDatingError);
   });
 });

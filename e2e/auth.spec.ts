@@ -16,9 +16,11 @@ test.describe("authentication", () => {
     await page.goto("/dashboard");
 
     await expect(page).toHaveURL(/\/login/);
-    await expect(
-      page.getByRole("heading", { name: "Prints and Papers" }),
-    ).toBeVisible();
+    // The sign-in form itself, not the brand wording — copy is free to change,
+    // but an anonymous visitor must always land on something they can sign in
+    // with.
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
   });
 
   test("preserves the intended destination as a callback URL", async ({
@@ -32,8 +34,8 @@ test.describe("authentication", () => {
   test("rejects invalid credentials without revealing why", async ({ page }) => {
     await page.goto("/login");
 
-    await page.getByLabel("Email").fill(ADMIN_EMAIL);
-    await page.getByLabel("Password").fill("definitely-the-wrong-password");
+    await page.getByLabel("Email", { exact: true }).fill(ADMIN_EMAIL);
+    await page.getByLabel("Password", { exact: true }).fill("definitely-the-wrong-password");
     await page.getByRole("button", { name: "Sign in" }).click();
 
     // Scoped to the form: Next renders its own role="alert" route announcer.
@@ -49,8 +51,8 @@ test.describe("authentication", () => {
   }) => {
     await page.goto("/login");
 
-    await page.getByLabel("Email").fill("nobody@example.com");
-    await page.getByLabel("Password").fill("whatever");
+    await page.getByLabel("Email", { exact: true }).fill("nobody@example.com");
+    await page.getByLabel("Password", { exact: true }).fill("whatever");
     await page.getByRole("button", { name: "Sign in" }).click();
 
     await expect(page.locator("form").getByRole("alert")).toContainText(
@@ -61,14 +63,19 @@ test.describe("authentication", () => {
   test("signs in, lands on the dashboard, and signs out", async ({ page }) => {
     await page.goto("/login");
 
-    await page.getByLabel("Email").fill(ADMIN_EMAIL);
-    await page.getByLabel("Password").fill(ADMIN_PASSWORD);
+    await page.getByLabel("Email", { exact: true }).fill(ADMIN_EMAIL);
+    await page.getByLabel("Password", { exact: true }).fill(ADMIN_PASSWORD);
     await page.getByRole("button", { name: "Sign in" }).click();
 
     await expect(page).toHaveURL(/\/dashboard/);
     await expect(
-      page.getByRole("heading", { name: /Welcome back/ }),
+      page.getByRole("heading", { name: /Welcome to/ }),
     ).toBeVisible();
+
+    // Greeted by name: proof the session resolved, not just that the route
+    // rendered. "Welcome back" is no longer a usable signal — it is the login
+    // page's heading too.
+    await expect(page.getByText(/^Hi\s/)).toBeVisible();
 
     // The admin role and its full permission set are rendered from the DB.
     await expect(page.getByText("ADMIN").first()).toBeVisible();
@@ -87,8 +94,8 @@ test.describe("authentication", () => {
   }) => {
     await page.goto("/login?callbackUrl=%2Fdashboard");
 
-    await page.getByLabel("Email").fill(ADMIN_EMAIL);
-    await page.getByLabel("Password").fill(ADMIN_PASSWORD);
+    await page.getByLabel("Email", { exact: true }).fill(ADMIN_EMAIL);
+    await page.getByLabel("Password", { exact: true }).fill(ADMIN_PASSWORD);
     await page.getByRole("button", { name: "Sign in" }).click();
 
     await expect(page).toHaveURL(/\/dashboard/);

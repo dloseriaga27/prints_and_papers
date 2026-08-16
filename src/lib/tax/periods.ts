@@ -80,6 +80,21 @@ export function manilaDate(instant: Date): Date {
   return utcDate(year, month, day);
 }
 
+/**
+ * The half-open range of **instants** covering a Manila calendar day.
+ *
+ * `manilaDate` answers "which day is it", as a UTC midnight, which is the right
+ * shape for comparing against `@db.Date` columns. It is the wrong shape for
+ * comparing against a timestamp: a sale rung up at 01:00 on the 17th in Manila
+ * happened at 17:00 UTC on the 16th, so a range built from UTC midnights would
+ * file it under the wrong day — and the till would not reconcile.
+ */
+export function manilaDayRange(instant: Date): { start: Date; end: Date } {
+  const start = new Date(manilaDate(instant).getTime() - PHT_OFFSET_MS);
+
+  return { start, end: new Date(start.getTime() + MS_PER_DAY) };
+}
+
 /** Adds whole months to a year/month pair, rolling the year over. */
 function addMonths(
   year: number,

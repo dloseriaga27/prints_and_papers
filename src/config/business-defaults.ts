@@ -48,6 +48,23 @@ export const PROVINCE = "Albay";
 export const INVOICE_AUTHORISATION = "MANUAL_ATP" as const;
 
 /**
+ * [business] 2026-08-16: issue **Acknowledgement Receipts** for now, and switch
+ * to BIR sales invoices once the business is registered to issue them.
+ *
+ * [verified] An acknowledgement receipt is a *supplementary* document under
+ * RR 7-2024 / RMC 77-2024 — it is not the BIR primary sales document and a
+ * buyer cannot claim input tax against it. The system therefore numbers it
+ * itself (no Authority to Print applies) and marks it as supplementary
+ * wherever it appears. See BIR_REQUIREMENTS.md.
+ *
+ * This is a *starting* value. Switching goes through Settings →
+ * *Document issued to customers*, which supersedes the configuration from the
+ * chosen date rather than editing it, so past periods keep the document that
+ * was genuinely issued then.
+ */
+export const SALES_DOCUMENT = "ACKNOWLEDGEMENT_RECEIPT" as const;
+
+/**
  * [business] Files quarterly and annually.
  * [assumed] A calendar accounting period — quarters are Jan-Mar, Apr-Jun,
  * Jul-Sep, Oct-Dec. Confirm before the first filing.
@@ -107,12 +124,173 @@ export const DOCUMENT_SEQUENCES = [
   // yet — the ATP number and authorised serial range are still needed, and
   // until they are recorded no invoice number can be issued.
   { documentType: "SALES_INVOICE", prefix: "", padding: 6 },
+  // [business] What the shop issues today. Nothing external authorises these
+  // serials, so the system generates them — which is exactly why an
+  // acknowledgement receipt is not, and must never be printed as, an invoice.
+  { documentType: "ACKNOWLEDGEMENT_RECEIPT", prefix: "AR-", padding: 6 },
   { documentType: "QUOTE", prefix: "Q-", padding: 6 },
   { documentType: "ORDER", prefix: "SO-", padding: 6 },
   { documentType: "PAYMENT_RECEIPT", prefix: "PR-", padding: 6 },
   { documentType: "PURCHASE_ORDER", prefix: "PO-", padding: 6 },
   { documentType: "CREDIT_NOTE", prefix: "CN-", padding: 6 },
+  // Money out. Their own series, so a refund is never mistaken for a sale and
+  // an expense is never mistaken for either.
+  { documentType: "REFUND", prefix: "RF-", padding: 6 },
+  { documentType: "EXPENSE", prefix: "EXP-", padding: 6 },
+  // Not documents, but customer and supplier codes need the same collision-free
+  // allocator.
+  { documentType: "CUSTOMER", prefix: "C-", padding: 5 },
+  { documentType: "SUPPLIER", prefix: "S-", padding: 5 },
 ] as const;
 
 /** Year whose tax periods are seeded. */
 export const SEED_PERIOD_YEAR = 2026;
+
+/**
+ * The customer a counter sale is recorded against when nobody gives a name.
+ *
+ * Seeded rather than created per sale: every sale needs a customer for its
+ * document, and a throwaway customer row per walk-in would fill the customer
+ * list with noise. One shared record keeps the list usable and still lets a
+ * named customer be chosen whenever there is one.
+ */
+export const WALK_IN_CUSTOMER = {
+  companyName: "Walk-in customer",
+  type: "WALK_IN",
+} as const;
+
+/**
+ * Default catalogue categories (PROJECT_SPEC.md §7).
+ *
+ * A starting point, not policy — categories are editable, and the seed never
+ * overwrites one that has been renamed.
+ */
+export const DEFAULT_CATEGORIES = [
+  { name: "Large Format Printing", slug: "large-format-printing", sortOrder: 10 },
+  { name: "Digital Printing", slug: "digital-printing", sortOrder: 20 },
+  { name: "Apparel", slug: "apparel", sortOrder: 30 },
+  { name: "Promotional Products", slug: "promotional-products", sortOrder: 40 },
+  { name: "Stationery", slug: "stationery", sortOrder: 50 },
+  { name: "Photo Services", slug: "photo-services", sortOrder: 60 },
+  { name: "Finishing", slug: "finishing", sortOrder: 70 },
+  { name: "Other", slug: "other", sortOrder: 999 },
+] as const;
+
+/**
+ * Starter materials for a print shop.
+ *
+ * Costs are placeholders — the shop's real buying prices replace them. Note
+ * there is no quantity here: the seed creates the material only, because stock
+ * exists solely as ledger movements and inventing an opening balance would put
+ * a number on the shelf that nobody counted.
+ */
+export const DEFAULT_MATERIALS = [
+  {
+    sku: "TARP-FRONTLIT",
+    name: "Frontlit tarpaulin",
+    category: "Large format",
+    unit: "SQUARE_FOOT",
+    costPerUnit: "12.00",
+    reorderLevel: "200",
+    description: "Roll stock for outdoor tarpaulin printing.",
+  },
+  {
+    sku: "STICKER-VINYL",
+    name: "Vinyl sticker roll",
+    category: "Large format",
+    unit: "SQUARE_FOOT",
+    costPerUnit: "18.00",
+    reorderLevel: "100",
+    description: "White adhesive vinyl for cut and printed stickers.",
+  },
+  {
+    sku: "PAPER-A4-SUB80",
+    name: "A4 bond paper (sub 20)",
+    category: "Paper",
+    unit: "SHEET",
+    costPerUnit: "0.55",
+    reorderLevel: "1000",
+    description: "General office and document printing.",
+  },
+  {
+    sku: "PAPER-A4-GLOSS",
+    name: "A4 glossy photo paper",
+    category: "Paper",
+    unit: "SHEET",
+    costPerUnit: "6.50",
+    reorderLevel: "200",
+    description: "Photo printing and premium flyers.",
+  },
+  {
+    sku: "INK-CYAN",
+    name: "Eco-solvent ink — cyan",
+    category: "Ink",
+    unit: "LITER",
+    costPerUnit: "1850.00",
+    reorderLevel: "2",
+    description: "Large-format printer ink.",
+  },
+  {
+    sku: "INK-MAGENTA",
+    name: "Eco-solvent ink — magenta",
+    category: "Ink",
+    unit: "LITER",
+    costPerUnit: "1850.00",
+    reorderLevel: "2",
+    description: "Large-format printer ink.",
+  },
+  {
+    sku: "INK-YELLOW",
+    name: "Eco-solvent ink — yellow",
+    category: "Ink",
+    unit: "LITER",
+    costPerUnit: "1850.00",
+    reorderLevel: "2",
+    description: "Large-format printer ink.",
+  },
+  {
+    sku: "INK-BLACK",
+    name: "Eco-solvent ink — black",
+    category: "Ink",
+    unit: "LITER",
+    costPerUnit: "1850.00",
+    reorderLevel: "2",
+    description: "Large-format printer ink.",
+  },
+  {
+    sku: "SHIRT-COTTON-WHITE",
+    name: "Cotton shirt — white",
+    category: "Apparel",
+    unit: "PIECE",
+    costPerUnit: "135.00",
+    reorderLevel: "24",
+    description: "Blank shirt for DTF and heat-transfer printing.",
+  },
+  {
+    sku: "MUG-WHITE-11OZ",
+    name: "Sublimation mug — 11oz white",
+    category: "Promotional",
+    unit: "PIECE",
+    costPerUnit: "78.00",
+    reorderLevel: "12",
+    description: "Blank mug for sublimation printing.",
+  },
+  {
+    sku: "LAM-FILM-GLOSS",
+    name: "Gloss lamination film",
+    category: "Finishing",
+    unit: "SQUARE_METER",
+    costPerUnit: "42.00",
+    reorderLevel: "20",
+    description: "Thermal lamination film for finishing.",
+  },
+  {
+    sku: "EYELET-12MM",
+    name: "Tarpaulin eyelet — 12mm",
+    category: "Finishing",
+    unit: "PIECE",
+    costPerUnit: "1.20",
+    reorderLevel: "500",
+    description: "Metal eyelets punched into tarpaulin edges.",
+  },
+] as const;

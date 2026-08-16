@@ -29,7 +29,28 @@ official, verified integration is actually implemented.
 | 2 | TIN | **669-891-847-00000** (branch code `00000`, head office) |
 | 4 | **VAT status** | **Non-VAT, 3% percentage tax** |
 | 9 | Sales document | **Sales Invoice** |
+| 9b | **Invoice authorisation** | **BIR-printed booklets** → `MANUAL_ATP` |
+| 9c | **Document issued today** (2026-08-16) | **Acknowledgement Receipt**, until the business is registered to issue BIR invoices — see the warning below |
 | 11 | Filing frequency | **Quarterly and annual** |
+| 14 | Registered address | **P2 Bañadero, Daraga, Albay** |
+
+> **An acknowledgement receipt is not a BIR sales invoice.** It is a
+> *supplementary* document under RR 7-2024: it records that money changed
+> hands, it does not discharge the obligation to issue an invoice, and a
+> customer cannot claim input tax against it. The system therefore numbers it
+> from its own `AR-` series (no Authority to Print applies), never from the
+> invoice series, and labels it as supplementary on the dashboard and in
+> Settings. This is a stopgap the business chose while it gets registered —
+> confirm with the accountant what is owed for the period it covers.
+>
+> Switching is one action: Settings → *Document issued to customers* →
+> **Sales Invoice**, from a chosen date. It supersedes rather than edits, so a
+> past period still reports what was genuinely issued then.
+
+The business also asked that the **3% be changeable to another rate later**.
+That is why rates are effective-dated rather than a constant: Settings →
+*Change the rate* closes the current rate on the day the new one starts, so a
+past quarter still reports at the rate that applied then.
 
 Assumption applied where an answer was partial, each one visible in
 [src/config/business-defaults.ts](src/config/business-defaults.ts):
@@ -45,14 +66,14 @@ Assumption applied where an answer was partial, each one visible in
 
 | # | Question | Needed for | Blocking? |
 | --- | --- | --- | --- |
-| 2b | **RDO code** | Report headers, returns | Not blocking; field is nullable |
+| 10 | **Authority to Print number, date and authorised serial range** (the first and last invoice numbers printed on the booklets) | Document numbering | **Not blocking today**, because acknowledgement receipts are being issued instead. Required before switching to sales invoices — enter in Settings → *Invoice booklet range*. Until then, issuing an *invoice* number deliberately fails rather than inventing a serial |
+| 9d | **Which registration is being pursued** — an Authority to Print for booklets, or a CAS/POS permit for a system-generated series ("BIR digital receipt") | Which numbering path to enable | No; both are already modelled (`MANUAL_ATP` / `LOOSE_LEAF` vs `CAS` / `POS`) |
+| 7 | **Income tax regime — graduated, or the 8% option?** | Whether percentage tax is due at all | **Yes, for reporting.** Electing 8% means no 2551Q is filed. Currently unset, which correctly defaults to "percentage tax applies" |
+| 2b | RDO code | Report headers, returns | No; field is nullable |
 | 3 | Taxpayer classification (sole proprietor / corporation / …) | Tax configuration | No |
-| 7 | **Income tax regime — graduated, or the 8% option?** | Whether percentage tax is due at all | **Yes, for reporting.** Electing 8% means no 2551Q is filed |
-| 9b | **Invoice authorisation — manual BIR-printed booklets (ATP), loose-leaf, CAS, or POS?** | Document numbering | **Yes.** Decides whether the system generates invoice numbers or records pre-printed serials |
-| 10 | Authority to Print number, date and authorised serial range | Document numbering | **Yes, if manual/loose-leaf** |
 | 12 | Whether withholding tax applies (as agent or subject) | Payments, expenses | No |
 | 13 | Zero-rated or exempt sales categories that apply in practice | Tax categories | No |
-| 14 | Registered business address | **Every invoice** — required by RR 7-2024 | **Yes.** No invoice can be issued without it |
+| 14b | Postal code for the registered address | Invoice header completeness | No |
 
 ## Design constraints already committed to
 
@@ -87,7 +108,33 @@ source and a date.
 | 2026-08-13 | An invoice must carry a **prominent serial number, registered name, TIN, business address**, date, quantity, unit cost and description | as above | Drives the required fields on `BusinessProfile` |
 | 2026-08-13 | A non-VAT seller must issue an invoice when a single transaction **exceeds ₱500**, on buyer request at any amount, or once accumulated smaller sales pass ₱500 | [Taxumo RR 7-2024 FAQ](https://taxumo.com/blog/frequently-asked-questions-on-rr-7-2024/) | Stored as `invoiceThreshold` |
 | 2026-08-13 | An **Authority to Print must be secured** before an accredited printer prints invoices | [LegalClarity ATP guide](https://legalclarity.org/bir-authority-to-print-atp-requirements-and-how-to-apply/) | `DocumentSequence` records the ATP number and serial range; numbering refuses to run past it |
+| 2026-08-16 | Under RR 7-2024 the **Sales Invoice is the primary sales document**. An **Acknowledgement Receipt is a supplementary document**: it is not a substitute for an invoice, and a buyer cannot use it to claim input tax | [Taxumo — from ORs to Invoices](https://taxumo.com/blog/frequently-asked-questions-on-rr-7-2024/), [Taxumo — transitioning to invoices](https://taxumo.com/blog/bir-rules-on-receipts-transitioning-to-invoices/), [MPM on RR 11-2024](https://mpm.ph/rr-11-2024/) | The business issues acknowledgement receipts until it is registered to issue invoices. `SalesDocumentType` records which, effective-dated |
+| 2026-08-16 | A supplementary document in use must carry **"THIS DOCUMENT IS NOT VALID FOR CLAIM OF INPUT TAX"** on its face | [Taxumo — transitioning to invoices](https://taxumo.com/blog/bir-rules-on-receipts-transitioning-to-invoices/), [Grant Thornton](https://www.grantthornton.com.ph/insights/articles-and-updates1/tax-notes/clarification-on-the-invoicing-requirements-per-rr-no-7-2024-as-amended-by-rr-no-11-2024/) | Same wording already stored as `invoiceNotice`; it now covers both cases |
+| 2026-08-16 | 2551Q Schedule 1 uses **ATC `PT 010`** for percentage tax under NIRC Sec. 116, at either the 3% or the 1% rate | [MPM 2551Q guide](https://mpm.ph/bir-form-2551q-guide-to-nonvat-taxpayer/) | `ATC_SECTION_116` in `src/lib/bir/return-2551q.ts` |
+| 2026-08-16 | The return works **Taxable Amount × Tax Rate = Tax Due**, less **Creditable Percentage Tax Withheld** (BIR Form 2307) and tax credits, giving **Tax Still Payable**; surcharge, interest and compromise are added to give **Total Amount Payable** | [MPM 2551Q guide](https://mpm.ph/bir-form-2551q-guide-to-nonvat-taxpayer/), [Taxumo computation help](http://help.taxumo.com/en/articles/8869220-how-do-i-compute-the-percentage-tax-for-bir-form-2551q), [BIR guidelines PDF](https://bir-cdn.bir.gov.ph/local/pdf/2551Q_%20Jan%202018%20Guide.pdf) | `compute2551Q`. **The BIR PDF could not be parsed**, so the line names come from secondary sources — re-check against the form itself before filing |
+| 2026-08-16 | The tax base is **gross sales, receipts or earnings** for the quarter | [Taxumo computation help](http://help.taxumo.com/en/articles/8869220-how-do-i-compute-the-percentage-tax-for-bir-form-2551q) | Taken as documents issued in the quarter, voided excluded — the same basis as the sales figure on `/reports` |
 | 2026-08-13 | Exceeding **₱3,000,000** annual gross sales requires VAT registration | [Orkids guide](https://orkids.ph/guides/percentage-tax-philippines), [Emerhub](https://emerhub.com/philippines/philippines-vat-calculator/) | Not yet implemented — see follow-ups in DEVELOPMENT_PLAN.md |
+
+## What the 2551Q worksheet does and does not do
+
+`/bir` prepares the figures BIR Form 2551Q asks for, from this system's own
+records, so they can be checked and keyed into eBIRForms or handed to the
+accountant. It is **not** a filing system: nothing is transmitted to the BIR,
+and the page says so on every visit.
+
+What it deliberately refuses to do:
+
+- **Compute anything for a period with no configuration in force.** The seeded
+  configuration starts 2026-01-01; ask for 2022 and the page explains rather
+  than guessing a regime that never applied.
+- **Compute anything under the 8% income tax option**, which is in lieu of
+  percentage tax — a business on 8% files no 2551Q at all.
+- **Assume the income tax regime.** It is unrecorded, so every figure carries a
+  warning that electing 8% would remove the obligation entirely.
+- **Track creditable withholding.** Nothing in the system records a BIR Form
+  2307, so that line shows nil and says it must be entered on the return itself.
+- **Account for declared holidays.** Weekend deadlines are shifted; holidays are
+  not tracked, and the page says so rather than implying a date it cannot know.
 
 ## Before implementing any specific BIR form
 

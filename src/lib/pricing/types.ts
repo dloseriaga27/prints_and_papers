@@ -1,12 +1,25 @@
 import { Prisma } from "@/generated/prisma/client";
+import type {
+  LengthUnit as PrismaLengthUnit,
+  PricingType as PrismaPricingType,
+  TaxCategory as PrismaTaxCategory,
+} from "@/generated/prisma/enums";
 
 import type { DecimalInput } from "@/lib/money";
 
 export type { DecimalInput };
 
 /**
- * Pricing types supported by the engine (CLAUDE.md / PROJECT_SPEC.md §8).
+ * The engine's vocabulary, kept in step with the database.
+ *
+ * The types come from the generated Prisma enums and the arrays are declared
+ * `satisfies` them, so a value that exists in only one of the two places is a
+ * compile error. The arrays still exist because the engine needs to *iterate*
+ * and validate at runtime, which a type alone cannot do; a test asserts they
+ * are exhaustive.
  */
+
+/** Pricing types supported by the engine (CLAUDE.md / PROJECT_SPEC.md §8). */
 export const PRICING_TYPES = [
   "FIXED",
   "QUANTITY",
@@ -16,14 +29,20 @@ export const PRICING_TYPES = [
   "PAGES",
   "HOURS",
   "CUSTOM",
-] as const;
+] as const satisfies readonly PrismaPricingType[];
 
-export type PricingType = (typeof PRICING_TYPES)[number];
+export type PricingType = PrismaPricingType;
 
 /** Linear units a dimension can be entered in. */
-export const LENGTH_UNITS = ["mm", "cm", "m", "in", "ft"] as const;
+export const LENGTH_UNITS = [
+  "mm",
+  "cm",
+  "m",
+  "in",
+  "ft",
+] as const satisfies readonly PrismaLengthUnit[];
 
-export type LengthUnit = (typeof LENGTH_UNITS)[number];
+export type LengthUnit = PrismaLengthUnit;
 
 /**
  * Tax treatment of a line (PROJECT_SPEC.md §30).
@@ -37,9 +56,9 @@ export const TAX_CATEGORIES = [
   "VAT_EXEMPT",
   "ZERO_RATED",
   "NON_TAXABLE",
-] as const;
+] as const satisfies readonly PrismaTaxCategory[];
 
-export type TaxCategory = (typeof TAX_CATEGORIES)[number];
+export type TaxCategory = PrismaTaxCategory;
 
 export const DISCOUNT_TYPES = ["PERCENTAGE", "AMOUNT"] as const;
 

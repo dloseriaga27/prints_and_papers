@@ -9,6 +9,7 @@ export const TAX_ERROR_CODES = [
   "OVERLAPPING_EFFECTIVE_RANGE",
   "INVALID_EFFECTIVE_RANGE",
   "PERIOD_LOCKED",
+  "NO_CHANGE",
 ] as const;
 
 export type TaxErrorCode = (typeof TAX_ERROR_CODES)[number];

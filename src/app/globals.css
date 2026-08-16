@@ -4,6 +4,23 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * Prints and Papers — CMYK.
+ *
+ * The logo is a four-quadrant CMYK grid, so the interface uses the same inks:
+ *
+ *   C  cyan     primary: actions, links, active nav, chart series 1
+ *   M  magenta  RESERVED for errors and unsuccessful transactions
+ *   Y  yellow   warnings, awaiting attention
+ *   K  key      ink: text, borders, dark surfaces
+ *
+ * Magenta appears nowhere else on purpose. Success (green) and violet are the
+ * press mixes C+Y and C+M, so the palette stays closed.
+ *
+ * Chart colours come from src/config/brand.ts and were validated with the
+ * dataviz palette checker against both surfaces. Do not edit them by eye.
+ */
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -39,6 +56,48 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+
+  /* The four inks, available as utilities: bg-ink-cyan, text-ink-magenta, ... */
+  --color-ink-cyan: var(--ink-cyan);
+  --color-ink-cyan-soft: var(--ink-cyan-soft);
+  --color-ink-magenta: var(--ink-magenta);
+  --color-ink-magenta-soft: var(--ink-magenta-soft);
+  --color-ink-yellow: var(--ink-yellow);
+  --color-ink-yellow-soft: var(--ink-yellow-soft);
+  --color-ink-key: var(--ink-key);
+  --color-ink-key-soft: var(--ink-key-soft);
+
+  /* Status. Magenta is the error ink and is used for nothing else. */
+  --color-violet: var(--violet);
+  --color-violet-soft: var(--violet-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+
+  /*
+   * The shared corner for cards and sidebar nav items. A fixed 15px rather than
+   * a multiple of `--radius`, so the two stay in step with each other and do
+   * not drift when the base radius is tuned.
+   */
+  --radius-card: 15px;
+
+  /*
+   * The corner for anything you type into or click: inputs, textareas, selects
+   * and buttons. Fixed at 8px so a button sitting beside a field matches it
+   * exactly, rather than both deriving from `--radius` and drifting apart.
+   */
+  --radius-field: 8px;
+
+  /*
+   * Cards carry a soft shadow instead of a border. A hairline ring reads as a
+   * boxed table; a diffuse shadow lets the white float on the tinted canvas,
+   * which is what gives the reference layout its depth.
+   */
+  --shadow-card: 0 2px 4px -2px rgb(16 30 54 / 0.04), 0 8px 24px -6px rgb(16 30 54 / 0.06);
+  --shadow-card-hover: 0 4px 8px -3px rgb(16 30 54 / 0.06), 0 14px 34px -8px rgb(16 30 54 / 0.1);
+  --shadow-accent: 0 10px 26px -8px var(--accent-shadow);
+
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -49,72 +108,146 @@
 }
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  /*
+   * Plus Jakarta Sans, matching the reference shell. Declared here rather than
+   * only in `@theme` because shadcn's stylesheet also defines `--font-sans`,
+   * and the last definition in the cascade is the one that wins.
+   */
+  --font-sans:
+    var(--font-jakarta), ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    sans-serif;
+
+  /* Surfaces: a hint of key, so white never looks blue-cold next to the mark. */
+  --background: oklch(0.968 0.009 258);
+  --foreground: oklch(0.24 0.02 240);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
+  --card-foreground: oklch(0.24 0.02 240);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --popover-foreground: oklch(0.24 0.02 240);
+
+  /* C — primary */
+  --primary: oklch(0.548 0.166 250.5);
+  --primary-foreground: oklch(0.99 0 0);
+  /* Tint under a filled accent card, so it glows rather than sits flat. */
+  --accent-shadow: rgb(0 121 214 / 0.45);
+
+  --secondary: oklch(0.965 0.005 240);
+  --secondary-foreground: oklch(0.3 0.02 240);
+  --muted: oklch(0.965 0.005 240);
+  --muted-foreground: oklch(0.52 0.018 240);
+  --accent: oklch(0.955 0.018 245);
+  --accent-foreground: oklch(0.4 0.09 250);
+
+  /* M — errors and unsuccessful transactions only */
+  --destructive: oklch(0.585 0.243 5.5);
+
+  --border: oklch(0.917 0.006 240);
+  --input: oklch(0.917 0.006 240);
+  --ring: oklch(0.548 0.166 250.5);
+
+  /* Scrollbar thumb: light enough to be an accent, dark enough to grab. */
+  --scrollbar-thumb: oklch(0.86 0.008 240);
+
+  --ink-cyan: #0079d6;
+  --ink-cyan-soft: oklch(0.955 0.028 245);
+  --ink-magenta: #f40057;
+  --ink-magenta-soft: oklch(0.955 0.032 8);
+  --ink-yellow: #b07d00;
+  --ink-yellow-soft: oklch(0.965 0.045 95);
+  --ink-key: #37474f;
+  --ink-key-soft: oklch(0.955 0.006 240);
+
+  /* C+M. Already validated as chart series 3; promoted to a colour of its own
+     so the interface can use it without reaching into the chart palette. */
+  --violet: #7b36c7;
+  --violet-soft: oklch(0.955 0.03 300);
+
+  --success: #1f7a45;
+  --success-soft: oklch(0.955 0.033 155);
+  --warning: #b07d00;
+  --warning-soft: oklch(0.965 0.045 95);
+
+  /* Validated series order — see src/config/brand.ts. Never reorder by eye. */
+  --chart-1: #0079d6;
+  --chart-2: #1f7a45;
+  --chart-3: #7b36c7;
+  --chart-4: #b07d00;
+  --chart-5: #94a3ac;
+
+  --radius: 0.75rem;
+
+  --sidebar: oklch(1 0 0);
+  --sidebar-foreground: oklch(0.32 0.02 240);
+  --sidebar-primary: oklch(0.548 0.166 250.5);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.955 0.028 245);
+  --sidebar-accent-foreground: oklch(0.4 0.09 250);
+  --sidebar-border: oklch(0.925 0.006 240);
+  --sidebar-ring: oklch(0.548 0.166 250.5);
 }
 
+/*
+ * Dark mode is chosen, not flipped: the surfaces are the logo's key ink, and
+ * every series colour is its own validated step against that darker surface.
+ */
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
+  --background: oklch(0.185 0.016 258);
+  --foreground: oklch(0.945 0.005 240);
+  --card: oklch(0.253 0.016 240);
+  --card-foreground: oklch(0.945 0.005 240);
+  --popover: oklch(0.253 0.016 240);
+  --popover-foreground: oklch(0.945 0.005 240);
+
+  --primary: oklch(0.653 0.158 250);
+  --primary-foreground: oklch(0.16 0.02 240);
+  --accent-shadow: rgb(0 0 0 / 0.5);
+
+  --secondary: oklch(0.303 0.017 240);
+  --secondary-foreground: oklch(0.945 0.005 240);
+  --muted: oklch(0.303 0.017 240);
+  --muted-foreground: oklch(0.72 0.014 240);
+  --accent: oklch(0.34 0.045 248);
+  --accent-foreground: oklch(0.93 0.02 245);
+
+  --destructive: oklch(0.66 0.225 8);
+
+  --border: oklch(1 0 0 / 11%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.653 0.158 250);
+
+  --scrollbar-thumb: oklch(1 0 0 / 22%);
+
+  --ink-cyan: #2e96ec;
+  --ink-cyan-soft: oklch(0.34 0.048 248);
+  --ink-magenta: #ff4d86;
+  --ink-magenta-soft: oklch(0.34 0.06 8);
+  --ink-yellow: #bc8a00;
+  --ink-yellow-soft: oklch(0.34 0.045 95);
+  --ink-key: #cfd8dc;
+  --ink-key-soft: oklch(0.303 0.017 240);
+
+  --violet: #9b6be0;
+  --violet-soft: oklch(0.335 0.055 300);
+
+  --success: #2e9e63;
+  --success-soft: oklch(0.33 0.05 155);
+  --warning: #bc8a00;
+  --warning-soft: oklch(0.34 0.045 95);
+
+  --chart-1: #2e96ec;
+  --chart-2: #2e9e63;
+  --chart-3: #9b6be0;
+  --chart-4: #bc8a00;
+  --chart-5: #6b7c85;
+
+  --sidebar: oklch(0.235 0.015 240);
+  --sidebar-foreground: oklch(0.9 0.006 240);
+  --sidebar-primary: oklch(0.653 0.158 250);
+  --sidebar-primary-foreground: oklch(0.16 0.02 240);
+  --sidebar-accent: oklch(0.34 0.045 248);
+  --sidebar-accent-foreground: oklch(0.93 0.02 245);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar-ring: oklch(0.653 0.158 250);
 }
 
 @layer base {
@@ -126,5 +259,74 @@
   }
   html {
     @apply font-sans;
+  }
+
+  /*
+   * Recharts draws its own SVG text; without this it inherits a default fill
+   * and goes invisible in dark mode.
+   */
+  .recharts-text {
+    fill: var(--muted-foreground);
+  }
+  .recharts-cartesian-axis-line,
+  .recharts-cartesian-axis-tick-line {
+    stroke: var(--border);
+  }
+}
+
+@layer components {
+  /*
+   * A scrollbar that stays out of the way until it is wanted.
+   *
+   * The track is always transparent and the thumb only takes colour while the
+   * pointer is over the area, something inside has focus, or the user is
+   * actually scrolling — that last state has no CSS pseudo-class, so it is set
+   * as `data-scrolling` by `AutoHideScroll`.
+   *
+   * `scrollbar-gutter: stable` reserves the space permanently, so content does
+   * not shift sideways when the bar appears.
+   */
+  .scroll-subtle {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+    scrollbar-gutter: stable;
+  }
+
+  .scroll-subtle:hover,
+  .scroll-subtle:focus-within,
+  .scroll-subtle[data-scrolling="true"] {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
+  /* WebKit needs the parts styled separately; Firefox uses the two above. */
+  .scroll-subtle::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .scroll-subtle::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scroll-subtle::-webkit-scrollbar-thumb {
+    background-color: transparent;
+    border-radius: 9999px;
+    /* Transparent border + content-box clip insets the thumb from the edge,
+       so it reads as a floating pill rather than a full-height bar. */
+    border: 2px solid transparent;
+    background-clip: content-box;
+    transition: background-color 150ms ease;
+  }
+
+  .scroll-subtle:hover::-webkit-scrollbar-thumb,
+  .scroll-subtle:focus-within::-webkit-scrollbar-thumb,
+  .scroll-subtle[data-scrolling="true"]::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .scroll-subtle::-webkit-scrollbar-thumb {
+      transition: none;
+    }
   }
 }

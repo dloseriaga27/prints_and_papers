@@ -21,6 +21,12 @@ import {
 } from "@/components/ui/table";
 import * as defaults from "@/config/business-defaults";
 import { hasPermission, requirePermission } from "@/lib/auth/dal";
+import { requiresAuthorisedRange } from "@/lib/documents/authorisation";
+import {
+  isIssuingBlocked,
+  isSupplementary,
+  SALES_DOCUMENT_LABELS,
+} from "@/lib/documents/sales-document";
 import { formatPeso, formatUnits } from "@/lib/money";
 import {
   getBusinessProfile,
@@ -42,6 +48,9 @@ import {
   BusinessProfileForm,
   type BusinessProfileFormValues,
 } from "./business-profile-form";
+import { InvoiceRangeForm } from "./invoice-range-form";
+import { PercentageTaxRateForm } from "./percentage-tax-rate-form";
+import { SalesDocumentForm } from "./sales-document-form";
 
 export const metadata: Metadata = {
   title: "Settings",
@@ -119,7 +128,11 @@ async function BusinessProfileSection() {
   );
 }
 
-async function TaxConfigurationSection() {
+async function TaxConfigurationSection({
+  canManageTax,
+}: {
+  canManageTax: boolean;
+}) {
   const [configuration, rates] = await Promise.all([
     getCurrentTaxConfiguration(),
     listTaxRates("PERCENTAGE_TAX"),
@@ -262,6 +275,23 @@ async function TaxConfigurationSection() {
             </Table>
           </div>
         </div>
+
+        {canManageTax ? (
+          <div className="border-t pt-5">
+            <h3 className="text-sm font-medium">Change the rate</h3>
+            <p className="mb-4 text-xs text-muted-foreground">
+              The current rate is closed on the date the new one starts — it is
+              not overwritten. A report for an earlier quarter keeps using the
+              rate that applied then.
+            </p>
+            <PercentageTaxRateForm
+              currentRate={
+                rates.find((rate) => rate.effectiveTo === null)?.rate.toFixed() ??
+                null
+              }
+            />
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -358,7 +388,23 @@ async function TaxPeriodsSection() {
 }
 
 async function DocumentSequencesSection() {
-  const sequences = await listDocumentSequences();
+  const [sequences, configuration] = await Promise.all([
+    listDocumentSequences(),
+    getCurrentTaxConfiguration(),
+  ]);
+
+  const salesDocument = configuration?.salesDocument ?? "SALES_INVOICE";
+  const preprinted = requiresAuthorisedRange(
+    configuration?.invoiceAuthorisation ?? null,
+  );
+  const invoiceSequence = sequences.find(
+    (sequence) => sequence.documentType === "SALES_INVOICE",
+  );
+  const invoiceBlocked = isIssuingBlocked(
+    salesDocument,
+    configuration?.invoiceAuthorisation ?? null,
+    invoiceSequence ?? null,
+  );
 
   return (
     <Card>
@@ -370,7 +416,50 @@ async function DocumentSequencesSection() {
           recorded.
         </CardDescription>
       </CardHeader>
-      <CardContent className="overflow-x-auto">
+      <CardContent className="space-y-4">
+        <div className="rounded-card border p-4">
+          <h3 className="text-sm font-medium">Document issued to customers</h3>
+          <p className="mt-1 text-sm">
+            Currently{" "}
+            <span className="font-semibold">
+              {SALES_DOCUMENT_LABELS[salesDocument]}
+            </span>
+            .
+          </p>
+          {isSupplementary(salesDocument) ? (
+            /*
+              Stated plainly and permanently. An acknowledgement receipt is a
+              supplementary document under RR 7-2024: it records that money
+              changed hands, it is not the BIR primary sales document, and a
+              buyer cannot claim input tax against it.
+            */
+            <p className="mt-2 rounded-field bg-warning-soft p-3 text-xs text-warning">
+              This is a <strong>supplementary document</strong>, not a BIR sales
+              invoice, and it is not valid for a buyer&rsquo;s claim of input
+              tax. Switch to sales invoices once the business is registered to
+              issue them — either with an Authority to Print booklet range, or
+              with a CAS/POS permit for a system-generated series.
+            </p>
+          ) : null}
+
+          <div className="mt-4 border-t pt-4">
+            <SalesDocumentForm current={configuration?.salesDocument ?? null} />
+          </div>
+        </div>
+
+        {invoiceBlocked ? (
+          <Alert variant="destructive" role="alert">
+            <AlertDescription>
+              Invoices are issued from BIR-printed booklets, so the serial
+              numbers are pre-printed and this system must not invent one. Record
+              the Authority to Print number and its authorised serial range
+              before issuing an invoice — until then, issuing one fails rather
+              than producing a number that is not on the paper.
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
+        <div className="overflow-x-auto">
         <Table>
           <TableHeader>
             <TableRow>
@@ -406,6 +495,22 @@ async function DocumentSequencesSection() {
             ))}
           </TableBody>
         </Table>
+        </div>
+
+        {preprinted ? (
+          <div className="border-t pt-5">
+            <h3 className="text-sm font-medium">Invoice booklet range</h3>
+            <p className="mb-4 text-xs text-muted-foreground">
+              The serials are printed on the booklets; this records which ones
+              the system may use.
+            </p>
+            <InvoiceRangeForm
+              atpNumber={invoiceSequence?.atpNumber ?? null}
+              rangeStart={invoiceSequence?.rangeStart ?? null}
+              rangeEnd={invoiceSequence?.rangeEnd ?? null}
+            />
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -415,8 +520,12 @@ async function SettingsContent() {
   await requirePermission("settings.manage");
 
   // Tax details are a separate permission: an office manager may maintain the
-  // address without seeing the tax configuration.
-  const canViewTax = await hasPermission("tax.view");
+  // address without seeing the tax configuration, and viewing it does not imply
+  // being allowed to change a rate.
+  const [canViewTax, canManageTax] = await Promise.all([
+    hasPermission("tax.view"),
+    hasPermission("tax.manage"),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -431,7 +540,7 @@ async function SettingsContent() {
 
       {canViewTax ? (
         <>
-          <TaxConfigurationSection />
+          <TaxConfigurationSection canManageTax={canManageTax} />
           <TaxPeriodsSection />
           <DocumentSequencesSection />
         </>

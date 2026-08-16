@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import {
   businessProfileSchema,
   documentSequenceSchema,
+  invoiceRangeSchema,
+  percentageTaxRateChangeSchema,
   taxConfigurationSchema,
   taxRateSchema,
 } from "./business";
@@ -240,6 +242,113 @@ describe("taxRateSchema", () => {
         rate: "1",
         effectiveFrom: "2020-07-01",
         effectiveTo: "2023-07-01",
+      }).success,
+    ).toBe(true);
+  });
+});
+
+describe("percentageTaxRateChangeSchema", () => {
+  it("accepts a new rate from a date", () => {
+    const result = percentageTaxRateChangeSchema.safeParse({
+      rate: "5",
+      effectiveFrom: "2027-01-01",
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data?.effectiveFrom.toISOString()).toBe(
+      "2027-01-01T00:00:00.000Z",
+    );
+  });
+
+  it("accepts a fractional rate", () => {
+    expect(
+      percentageTaxRateChangeSchema.safeParse({
+        rate: "2.5",
+        effectiveFrom: "2027-01-01",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects a rate outside 0-100 or one that is not a number", () => {
+    for (const rate of ["-1", "101", "abc", ""]) {
+      expect(
+        percentageTaxRateChangeSchema.safeParse({
+          rate,
+          effectiveFrom: "2027-01-01",
+        }).success,
+        rate,
+      ).toBe(false);
+    }
+  });
+
+  it("rejects a missing or impossible start date", () => {
+    for (const effectiveFrom of ["", "2027-02-30", "tomorrow"]) {
+      expect(
+        percentageTaxRateChangeSchema.safeParse({ rate: "5", effectiveFrom })
+          .success,
+        effectiveFrom,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("invoiceRangeSchema", () => {
+  it("accepts a booklet range from form strings", () => {
+    const result = invoiceRangeSchema.safeParse({
+      atpNumber: "ATP-2026-0001",
+      rangeStart: "1",
+      rangeEnd: "5000",
+    });
+
+    expect(result.success).toBe(true);
+    // Coerced from the form's strings to numbers.
+    expect(result.data?.rangeStart).toBe(1);
+    expect(result.data?.rangeEnd).toBe(5000);
+  });
+
+  it("requires the ATP number a range came from", () => {
+    const result = invoiceRangeSchema.safeParse({
+      atpNumber: "",
+      rangeStart: "1",
+      rangeEnd: "5000",
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(["atpNumber"]);
+  });
+
+  it("rejects a reversed or non-whole range", () => {
+    expect(
+      invoiceRangeSchema.safeParse({
+        atpNumber: "ATP-1",
+        rangeStart: "5000",
+        rangeEnd: "1",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      invoiceRangeSchema.safeParse({
+        atpNumber: "ATP-1",
+        rangeStart: "1.5",
+        rangeEnd: "10",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      invoiceRangeSchema.safeParse({
+        atpNumber: "ATP-1",
+        rangeStart: "0",
+        rangeEnd: "10",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts a single-serial range", () => {
+    expect(
+      invoiceRangeSchema.safeParse({
+        atpNumber: "ATP-1",
+        rangeStart: "42",
+        rangeEnd: "42",
       }).success,
     ).toBe(true);
   });

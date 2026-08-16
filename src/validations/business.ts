@@ -197,6 +197,57 @@ export type PercentageTaxRateChangeInput = z.infer<
   typeof percentageTaxRateChangeSchema
 >;
 
+export const SALES_DOCUMENT_TYPES = [
+  "SALES_INVOICE",
+  "ACKNOWLEDGEMENT_RECEIPT",
+] as const;
+
+/**
+ * Switching which document the business issues to customers.
+ *
+ * Effective-dated like a rate change, because it is one: the day the shop
+ * starts issuing BIR sales invoices is the day its records must start saying
+ * so, and everything before it must keep saying what it actually issued.
+ */
+export const salesDocumentChangeSchema = z.strictObject({
+  salesDocument: z.enum(SALES_DOCUMENT_TYPES),
+  effectiveFrom: isoDate,
+  notes: z.string().trim().max(1000).optional(),
+});
+
+export type SalesDocumentChangeInput = z.infer<typeof salesDocumentChangeSchema>;
+
+/**
+ * Recording an Authority to Print booklet range for sales invoices.
+ *
+ * The ATP number is required: a range without the authority it came from cannot
+ * be justified to an examiner.
+ */
+export const invoiceRangeSchema = z
+  .strictObject({
+    atpNumber: z.string().trim().min(1, "The ATP number is required").max(60),
+    atpIssuedAt: isoDate.optional(),
+    rangeStart: z.coerce
+      .number<number>()
+      .int("Enter a whole number")
+      .min(1, "Serials start at 1"),
+    rangeEnd: z.coerce
+      .number<number>()
+      .int("Enter a whole number")
+      .min(1, "Serials start at 1"),
+  })
+  .superRefine((range, ctx) => {
+    if (range.rangeEnd < range.rangeStart) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["rangeEnd"],
+        message: "The last serial cannot be before the first.",
+      });
+    }
+  });
+
+export type InvoiceRangeInput = z.infer<typeof invoiceRangeSchema>;
+
 export const documentSequenceSchema = z
   .strictObject({
     documentType: z.enum([

@@ -66,6 +66,9 @@ export const PERMISSIONS = [
   "settings.manage",
 
   "audit.view",
+
+  "integrations.view",
+  "integrations.manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -128,6 +131,8 @@ export const PERMISSION_DESCRIPTIONS: Record<Permission, string> = {
   "settings.manage": "Change business and system settings",
 
   "audit.view": "View the audit log",
+  "integrations.view": "View marketplace integrations",
+  "integrations.manage": "Connect and configure marketplace integrations",
 };
 
 export const ROLES = [
@@ -203,6 +208,8 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleName, readonly Permission[]> =
       "files.upload",
       "files.delete",
       "audit.view",
+      "integrations.view",
+      "integrations.manage",
     ],
 
     CASHIER: [
@@ -268,5 +275,6 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<RoleName, readonly Permission[]> =
       "tax.view",
       "tax.manage",
       "audit.view",
+      "integrations.view",
     ],
   };
